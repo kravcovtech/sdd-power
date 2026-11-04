@@ -4,9 +4,10 @@
 #   known[номер задачи] = индекс задачи, tstage[индекс] = этап, inplan[этап] = 1, ptk[тикет] = этап.
 
 function base(p,   a, n) { n = split(p, a, "/"); return a[n] }
-function sid(s,   t) {
-  if (index(s, "## Этап ") != 1) return ""
-  t = substr(s, length("## Этап ") + 1)
+function sid(s,   t, p) {
+  p = (index(s, "## Этап ") == 1) ? "## Этап " : ((index(s, "## Stage ") == 1) ? "## Stage " : "")
+  if (p == "") return ""
+  t = substr(s, length(p) + 1)
   if (!match(t, /^[0-9]+(\.[0-9]+)*\./)) return ""
   return substr(t, 1, RLENGTH - 1)
 }
@@ -43,6 +44,21 @@ function stagewords(s, out,   n, tmp, k, pre, rest) {
       out[++n] = substr(rest, 1, RLENGTH); sub(/^[^0-9]*/, "", out[n])
       rest = substr(rest, RLENGTH + 1)
       if (rest !~ /^[[:space:]]*(,|и |–|-)/) break
+    }
+  }
+  tmp = s
+  while ((k = index(tmp, "tage")) > 0) {
+    pre = (k > 1) ? substr(tmp, k - 1, 1) : ""
+    rest = substr(tmp, k + 4)
+    tmp = rest
+    if (pre != "s" && pre != "S") continue
+    rest = substr(rest, 1, 40)
+    while (match(rest, /^[^0-9]*[0-9]+([.][0-9]+)*/)) {
+      if (RSTART != 1) break
+      if (substr(rest, 1, RLENGTH) ~ /[;:(]/) break
+      out[++n] = substr(rest, 1, RLENGTH); sub(/^[^0-9]*/, "", out[n])
+      rest = substr(rest, RLENGTH + 1)
+      if (rest !~ /^[[:space:]]*(,|and |–|-)/) break
     }
   }
   return n

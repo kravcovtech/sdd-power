@@ -646,6 +646,91 @@ if command -v iconv >/dev/null 2>&1; then
   done
 fi
 
+# ------------------------------------------------------------------ английский трекинг
+# Шаблоны en/ ведут файлы английскими метками: разбор двуязычный, поведение то же.
+ENSK="$SKILL"; [ -d "$SKILL/en/assets" ] && ENSK="$SKILL/en"
+ESH="$ENSK/scripts/sdd.sh"
+P="$T/t29"; mkdir -p "$P"
+git -C "$P" init -q && git -C "$P" config core.autocrlf false && git -C "$P" config user.email t@t && git -C "$P" config user.name t
+echo spec > "$P/SPEC.md"; git -C "$P" add -A >/dev/null; git -C "$P" commit -qm init
+out=$(bash "$ESH" setup --root "$P" --name Demo --lang en --docs SPEC.md 2>&1)
+has  "T29 setup положил английские шаблоны" "$(cat "$P/docs/sdd-power/PLAN.md")" "Last updated:"
+has  "T29 язык записан в config.yml" "$(cat "$P/docs/sdd-power/config.yml")" "lang: en"
+has  "T29 якорь CLAUDE.md на английском" "$(cat "$P/CLAUDE.md")" "Development tracking (sdd-power)"
+has  "T29 подсказка про дату снимка на английском" "$out" "snapshot of"
+
+cat > "$P/docs/sdd-power/PLAN.md" <<'EOF'
+# PLAN — Demo
+
+Requirements source: `SPEC.md` — snapshot of 2026-11-04
+Last updated: 2026-11-04 15:30
+
+## Stage 1. First slice
+**Stage DoD:** `./run.sh` prints ok.
+
+- [x] **1.1 Make it print ok**
+  - Basis: section 1
+  - Verification: `./run.sh`
+EOF
+cat > "$P/docs/sdd-power/TIMELINE.md" <<'EOF'
+# TIMELINE — Demo
+
+| Stage | Status | Started | Completed | Summary | Comment |
+|---|---|---|---|---|---|
+| 1. First slice | in progress | 2026-11-04 | — | — | |
+
+**Updated:** 2026-11-04
+**Current position:** stage 1, task 1.1
+**Next step:** close stage 1
+EOF
+cat > "$P/docs/sdd-power/WORKLOG.md" <<'EOF'
+# WORKLOG — Demo
+
+---
+
+## [2026-11-04 15:30] — 1.1 Make it print ok
+
+- **Done:** run.sh prints ok.
+- **Commit:** `8487b87`
+- **Verified:** `./run.sh` → ok
+EOF
+printf 'strict_since: 2026-11-04\n' >> "$P/docs/sdd-power/config.yml"
+out=$(bash "$ESH" validate --root "$P")
+has  "T29 английский трекинг без ошибок" "$out" "ошибок — 0"
+hasnt "T29 английские метки не выглядят как заглушки" "$out" "остался шаблоном"
+# ошибки находятся и в английском плане: проверяем до закрытия этапа, пока задачи ещё в PLAN
+cp "$P/docs/sdd-power/PLAN.md" "$T/t29-plan.bak"
+sed -i 's/- \[x\] \*\*1.1 Make it print ok\*\*/- [x] **Make it print ok**/' "$P/docs/sdd-power/PLAN.md"
+out=$(bash "$ESH" validate --root "$P")
+has  "T29 задача без номера найдена в английском плане" "$out" "без номера"
+cp "$T/t29-plan.bak" "$P/docs/sdd-power/PLAN.md"
+out=$(bash "$ESH" next --root "$P")
+has  "T29 next разобрал английский этап" "$out" "Stage 1. First slice"
+has  "T29 next увидел английский статус" "$out" "[in progress]"
+has  "T29 next разобрал английский DoD" "$out" "Stage DoD"
+has  "T29 заготовка записи на английском" "$out" "**Commit:**"
+out=$(bash "$ESH" brief --root "$P")
+has  "T29 brief разобрал английские таблицы" "$out" "Next step:"
+bash "$ESH" stage 1 first-slice --root "$P" >/dev/null
+has  "T29 саммари взяло английское название этапа" "$(head -1 "$P/docs/sdd-power/stages/1-first-slice.md")" "Stage 1 — First slice"
+bash "$ESH" archive-tasks 1 --root "$P" >/dev/null
+has  "T29 этап закрыт английской пометкой" "$(cat "$P/docs/sdd-power/PLAN.md")" "— closed"
+has  "T29 пометка-комментарий на английском" "$(cat "$P/docs/sdd-power/PLAN.md")" "<!-- closed: see stages/"
+has  "T29 состав этапа перенесён английским заголовком" "$(cat "$P/docs/sdd-power/stages/1-first-slice.md")" "## Stage composition"
+out=$(bash "$ESH" validate --root "$P")
+has  "T29 закрытый этап: TIMELINE расходится с планом" "$out" "закрыт в PLAN.md"
+
+
+# демо-проекты репозитория: пример из README должен оставаться валидным
+for d in demo-project demo-project-en; do
+  if [ -d "$SKILL/examples/$d/docs/sdd-power" ]; then
+    C="$T/ex-$d"; mkdir -p "$C/docs"; cp -r "$SKILL/examples/$d/docs/sdd-power" "$C/docs/"
+    cp -r "$SKILL/examples/$d/bookshelf" "$C/" 2>/dev/null
+    out=$(bash "$SH" validate --root "$C")
+    has "T30 демо-проект $d валиден" "$out" "без ошибок и предупреждений"
+  fi
+done
+
 # ------------------------------------------------------------------ реальные проекты (копии)
 if [ "${1:-}" = "--real" ]; then
   shift

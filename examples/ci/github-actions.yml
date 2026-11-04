@@ -1,0 +1,31 @@
+# Проверка трекинга sdd-power отдельным шагом пайплайна.
+# Положите файл в .github/workflows/sdd-tracking.yml своего проекта.
+# Вариант A (по умолчанию): scripts/ вендорены в tools/sdd/ — см. examples/ci/README.md.
+# Вариант B: клон скилла на лету — раскомментируйте шаг «Клонировать sdd-power»
+#            и замените SDD на $RUNNER_TEMP/sdd-power/scripts.
+
+name: sdd-power tracking
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  tracking:
+    name: Трекинг разработки
+    runs-on: ubuntu-latest
+    env:
+      SDD: tools/sdd            # вариант B: $RUNNER_TEMP/sdd-power/scripts
+    steps:
+      - uses: actions/checkout@v4
+
+      # - name: Клонировать sdd-power
+      #   run: git clone --depth 1 https://github.com/kravcovtech/sdd-power.git "$RUNNER_TEMP/sdd-power"
+
+      - name: Валидация PLAN / WORKLOG / TIMELINE / LESSONS / PATTERNS
+        run: bash "$SDD/sdd.sh" validate --strict --root .
+
+      # Монорепозиторий: шаг на проект, каждый со своим --root.
+      # - name: Валидация трекинга services/api
+      #   run: bash "$SDD/sdd.sh" validate --strict --root services/api

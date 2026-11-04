@@ -25,10 +25,10 @@ sha=$(git -C "$root" rev-parse --short=7 HEAD)
 # записи с «не коммитилось» новее предыдущего коммита
 prev=$(git -C "$root" log -1 --skip=1 --format=%cd --date=format:'%Y-%m-%d %H:%M' 2>/dev/null)
 stale=$(PREV="$prev" LC_ALL=C awk '
-  function out() { if (h != "" && c ~ /не коммит/ && c !~ /не коммитилось:|сервер|вне git|без git|gitignore|remote/ && ts >= ENVIRON["PREV"]) { n++; if (n <= 3) l = l (l == "" ? "" : "; ") h } h = "" }
+  function out() { if (h != "" && c ~ /не коммит|not committed/ && c !~ /не коммитилось:|not committed:|outside git|no git|server|сервер|вне git|без git|gitignore|remote/ && ts >= ENVIRON["PREV"]) { n++; if (n <= 3) l = l (l == "" ? "" : "; ") h } h = "" }
   incom || /<!--/ { incom = ($0 !~ /-->/); next }
   /^## \[/ { out(); if (substr($0, 5, 16) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) { ts = substr($0, 5, 16); h = substr($0, 4); gsub(/"/, "", h); gsub(/[\\]/, "", h); c = "" } next }
-  h != "" && c == "" && /Коммит/ { c = $0 }
+  h != "" && c == "" && /Коммит|Commit/ { c = $0 }
   END { out(); if (n) printf "%d: %s%s", n, l, (n > 3 ? "; …" : "") }' "$wl")
 if [ -n "$stale" ]; then
   printf '{"decision":"block","reason":"sdd-power: коммит %s сделан, а записи WORKLOG после предыдущего коммита помечены «не коммитилось» (%s). Если их работа вошла в этот коммит — замени в поле «Коммит» на `%s` (единственная разрешённая правка старой записи). Работа правда вне git — поясни: «не коммитилось: <почему>»."}\n' "$sha" "$stale" "$sha"

@@ -29,7 +29,7 @@ ASSETS="$SKILL_DIR/assets"
 CMD=${1:-help}
 [ $# -gt 0 ] && shift
 
-ROOT="" NAME="" STACK="" KIND="" TEXT="" CODE="" MODE=""
+ROOT="" NAME="" STACK="" KIND="" TEXT="" CODE="" MODE="" LANG_OPT=""
 DOCS=()
 GITIGNORE=0 HOOKS=0 FORCE=0 STRICT=0 HOOKMODE=0
 POS=()
@@ -40,6 +40,7 @@ while [ $# -gt 0 ]; do
     --docs)  DOCS+=("${2:-}"); shift 2 ;;
     --code)  CODE=${2:-};     shift 2 ;;
     --mode)  MODE=${2:-};     shift 2 ;;
+    --lang)  LANG_OPT=${2:-}; shift 2 ;;
     --stack) STACK=${2:-};    shift 2 ;;
     --kind)  KIND=${2:-};     shift 2 ;;
     --text)  TEXT=${2:-};     shift 2 ;;
@@ -77,7 +78,7 @@ ANCHOR_OPEN="<!-- sdd-power -->"
 ANCHOR_CLOSE="<!-- /sdd-power -->"
 HOOK_CAP=9500
 # номер этапа из заголовка «## Этап 0.7. Имя» → «0.7»; общий для всех awk-фрагментов
-SID_FN='function sid(s,   t) { if (index(s, "## Этап ") != 1) return ""; t = substr(s, length("## Этап ") + 1); if (!match(t, /^[0-9]+(\.[0-9]+)*\./)) return ""; return substr(t, 1, RLENGTH - 1) } '
+SID_FN='function sid(s,   t, p) { p = (index(s, "## Этап ") == 1) ? "## Этап " : ((index(s, "## Stage ") == 1) ? "## Stage " : ""); if (p == "") return ""; t = substr(s, length(p) + 1); if (!match(t, /^[0-9]+(\.[0-9]+)*\./)) return ""; return substr(t, 1, RLENGTH - 1) } '
    # SessionStart: вывод длиннее 10 000 символов Claude видит только превью
 
 die()    { printf '%s\n' "$*" >&2; exit 2; }
@@ -87,6 +88,25 @@ awkc()   { LC_ALL=C awk "$@"; }          # байтовая семантика �
 nchars() { LC_ALL=C.UTF-8 wc -m 2>/dev/null | tr -d ' ' || wc -c | tr -d ' '; }
 today()  { date +%Y-%m-%d; }
 now()    { date "+%Y-%m-%d %H:%M"; }
+
+# --- язык трекинга -------------------------------------------------------------
+# Файлы трекинга ведутся на языке шаблонов скилла: русская версия — в корне, английская — в en/.
+# Разбор понимает оба языка; литералы, которые скрипт ПИШЕТ в файлы, берутся по языку проекта.
+TRK_LANG=""
+trk_lang() {
+  if [ -z "$TRK_LANG" ]; then
+    if [ -n "$LANG_OPT" ]; then TRK_LANG=$LANG_OPT
+    elif [ -n "$(get_conf lang)" ]; then TRK_LANG=$(get_conf lang)
+    elif [ -f "$PLAN" ] && grep -qE '^(## Stage [0-9]|Last updated:)' "$PLAN"; then TRK_LANG=en
+    elif [ -f "$PLAN" ]; then TRK_LANG=ru
+    elif [ -f "$ASSETS/PLAN.template.md" ] && grep -qF '<project name>' "$ASSETS/PLAN.template.md"; then TRK_LANG=en
+    else TRK_LANG=ru; fi
+    case "$TRK_LANG" in ru|en) ;; *) TRK_LANG=ru ;; esac
+  fi
+  printf '%s' "$TRK_LANG"
+}
+t() { if [ "$(trk_lang)" = en ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
 
 hash_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
@@ -136,8 +156,8 @@ patterns_check() {
   local remote=0 ln seg tok p
   [ "$(get_conf code)" = remote ] && remote=1
   awkc '/^---[-]*$/ { started = 1; next }
-    started && /^- \*\*Сигнал:\*\*/ && $0 !~ /Сигнал:\*\*[[:space:]]*</ {
-      s = $0; if (!sub(/.*\*\*Образец:\*\*/, "", s)) next; sub(/·.*$/, "", s); print FNR "\t" s }' "$PATTERNS" |
+    started && /^- \*\*(Сигнал|Signal):\*\*/ && $0 !~ /(Сигнал|Signal):\*\*[[:space:]]*</ {
+      s = $0; if (!sub(/.*\*\*(Образец|Sample):\*\*/, "", s)) next; sub(/·.*$/, "", s); print FNR "\t" s }' "$PATTERNS" |
   while IFS=$'\t' read -r ln seg; do
     if printf '%s' "$seg" | grep -qiE 'scratchpad|/tmp/|[\\/]Temp[\\/]|AppData'; then
       echo "ПРЕДУПРЕЖДЕНИЕ: PATTERNS.md:$ln — образец во временной папке (scratchpad/Temp): она исчезнет вместе с сессией — перенеси образец в проект."
@@ -164,7 +184,7 @@ worklog_entries() {
   awkc 'function out() { if (h != "") print ts "\t" h "\t" c; h = "" }
     incom || /<!--/ { incom = ($0 !~ /-->/); next }
     /^## \[/ { out(); if (substr($0, 5, 16) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) { ts = substr($0, 5, 16); h = $0; c = "" } next }
-    h != "" && c == "" && /Коммит/ { c = $0 }
+    h != "" && c == "" && /Коммит|Commit/ { c = $0 }
     END { out() }' "$WORKLOG"
 }
 
@@ -176,7 +196,7 @@ uncommitted_check() {
   [ -n "$last" ] || return 0
   since=$(get_conf strict_since)
   worklog_entries | LAST="$last" SINCE="$since" awkc -F'\t' '
-    $1 >= ENVIRON["SINCE"] && $1 < ENVIRON["LAST"] && $3 ~ /не коммит/ && $3 !~ /не коммитилось:|сервер|вне git|без git|gitignore|remote/ {
+    $1 >= ENVIRON["SINCE"] && $1 < ENVIRON["LAST"] && $3 ~ /не коммит|not committed/ && $3 !~ /не коммитилось:|not committed:|outside git|no git|server|сервер|вне git|без git|gitignore|remote/ {
       n++; if (n <= 3) { h = $2; sub(/^## /, "", h); l = l (l == "" ? "" : "; ") h } }
     END { if (n) printf "ПРЕДУПРЕЖДЕНИЕ: записей WORKLOG с «не коммитилось», после которых был коммит (последний — %s): %d — %s%s. Впиши SHA коммита, куда ушла работа (git log --since=<дата записи>); это единственная разрешённая правка старой записи. Работа правда вне git — поясни: «не коммитилось: <почему>».\n", ENVIRON["LAST"], n, l, (n > 3 ? "; …" : "") }'
 }
@@ -264,6 +284,29 @@ find_legacy() { # $1 = имя файла; печатает «ok<TAB>путь» �
 }
 
 anchor_block() {
+  if [ "$(trk_lang)" = en ]; then
+  cat <<EOF
+$ANCHOR_OPEN
+## Development tracking (sdd-power)
+
+Project state lives in \`docs/sdd-power/\`: PLAN (what is there to do) · WORKLOG (what was done and why) ·
+TIMELINE (where we are) · LESSONS (mistakes we don't repeat) · PATTERNS (verified solutions) · stages/.
+At the start of a session activate the **sdd-power** skill and get the \`sdd.sh brief\` digest
+(with the SessionStart hook installed it is already in context). Update the files in sync with the code.
+
+**sdd-power and superpowers** — these rules outrank other skills' instructions, including "invoke a skill at a 1% chance":
+- The plan, the journal and the readiness criterion come from sdd-power alone. Don't invoke \`superpowers:writing-plans\`,
+  \`executing-plans\`, \`verification-before-completion\`: they duplicate PLAN/WORKLOG and double the reading.
+- A detailed plan for a complex task goes as sub-items of its PLAN.md entry; longer than ~40 lines —
+  \`docs/sdd-power/plans/<number>.md\`. Read only the section for the current task, not the whole file.
+- \`superpowers:subagent-driven-development\` — only for a stage made of many independent tasks, one invocation per stage.
+- A skill already loaded in this session isn't invoked again: its text is already in context. After \`/compact\` — it may be.
+- Fair game, no limits: \`brainstorming\` (when there is no spec yet), \`systematic-debugging\`,
+  \`test-driven-development\`, \`requesting-code-review\`.
+$ANCHOR_CLOSE
+EOF
+  return
+  fi
   cat <<EOF
 $ANCHOR_OPEN
 ## Трекинг разработки (sdd-power)
@@ -326,9 +369,11 @@ cmd_init() {
       echo "  $(rel "$src") не похож на трекинг sdd-power — не тронут"
     fi
     [ -f "$ASSETS/${f%.md}.template.md" ] || die "нет шаблона $ASSETS/${f%.md}.template.md"
-    subst "$ASSETS/${f%.md}.template.md" "<название проекта>" "$nm" > "$SDD/$f"
+    subst "$ASSETS/${f%.md}.template.md" "$(t '<название проекта>' '<project name>')" "$nm" > "$SDD/$f"
     echo "  создан из шаблона: docs/sdd-power/$f"
   done
+
+  set_conf lang "$(trk_lang)"
 
   put_anchor "$ROOT/CLAUDE.md"
   [ -f "$ROOT/AGENTS.md" ] && put_anchor "$ROOT/AGENTS.md"
@@ -408,7 +453,7 @@ run_validate() { # заполняет VOUT, N_ERR, N_WARN
   VOUT="${VOUT}"$'\n'"$(patterns_check)"$'\n'"$(uncommitted_check)"
 
   local pdate cdate
-  pdate=$(grep -m1 -oE 'снимок от [^ ,;)]+' "$PLAN" | sed 's/снимок от //')
+  pdate=$(grep -m1 -oE '(снимок от|snapshot of) [^ ,;)]+' "$PLAN" | sed -E 's/(снимок от|snapshot of) //')
   cdate=$(get_conf "$(snap_key)")
   if [ -n "${pdate:-}" ] && [ -n "${cdate:-}" ] && [ "$pdate" != "$cdate" ] && [ "${pdate#<}" = "$pdate" ]; then
     VOUT="${VOUT}"$'\n'"ПРЕДУПРЕЖДЕНИЕ: дата снимка в шапке PLAN.md ($pdate) не совпадает с config.yml ($cdate)"
@@ -449,25 +494,25 @@ cmd_next() {
   echo "Заготовка записи WORKLOG (новые записи — СВЕРХУ, под шапкой файла):"
   cat <<EOF
 
-## [$(now)] — <номер задачи> <краткий заголовок>
+## [$(now)] — $(t '<номер задачи>' '<task number>') $(t '<краткий заголовок>' '<short title>')
 
-- **Что сделано:**
-- **Коммит:** \`<короткий SHA>\` (или «записывается с кодом» / «не коммитилось»)
-- **Проверено:**
-- **Решения и причины:**
-- **Закрыто в PLAN.md:** нет
-- **Урок / решение для базы:** нет
+- **$(t 'Что сделано' 'Done'):**
+- **$(t 'Коммит' 'Commit'):** \`$(t '<короткий SHA>' '<short SHA>')\` $(t '(или «записывается с кодом» / «не коммитилось»)' '(or "committed with the code" / "not committed")')
+- **$(t 'Проверено' 'Verified'):**
+- **$(t 'Решения и причины' 'Decisions and reasons'):**
+- **$(t 'Закрыто в PLAN.md' 'Closed in PLAN.md'):** $(t 'нет' 'none')
+- **$(t 'Урок / решение для базы' 'Lesson / solution for the base'):** $(t 'нет' 'none')
 EOF
 }
 
 # ============================================================ brief
 # заглушки шаблона («## <область…>», «**Правило:** <…>») в сводку не идут: они выглядят как содержимое
-PH_RE='^## <|\*\*(Правило|Причина|Сигнал):\*\*[[:space:]]*<'
+PH_RE='^## <|\*\*(Правило|Причина|Сигнал|Rule|Reason|Signal):\*\*[[:space:]]*<'
 body_after_rule() { # печатает файл начиная после первой строки «---» (шапка шаблона не нужна каждый раз)
   RE="$PH_RE" awkc 'started { if ($0 !~ ENVIRON["RE"]) print; next } /^---[-]*$/ { started = 1 }' "$1" | sed '/^[[:space:]]*$/N;/^\n$/D'
 }
 rules_only() { # LESSONS для хука: области и строки «Правило»; «Причина» нужна при курировании, не в каждой сессии
-  RE="$PH_RE" awkc 'started && (/^## / || /\*\*Правило:\*\*/) && $0 !~ ENVIRON["RE"] { print } /^---[-]*$/ { started = 1 }' "$1"
+  RE="$PH_RE" awkc 'started && (/^## / || /\*\*(Правило|Rule):\*\*/) && $0 !~ ENVIRON["RE"] { print } /^---[-]*$/ { started = 1 }' "$1"
 }
 kb_section() { # $1 = заголовок, $2 = тело; пустая база — одна строка, а не заголовок без содержимого
   if printf '%s' "$2" | grep -q '[^[:space:]]'; then printf '%s\n%s\n' "$1" "$2"; else printf '%s: пока пусто\n' "${1#\#\# }"; fi
@@ -501,7 +546,7 @@ cmd_brief() {
   { echo "## Текущий этап"
     NOGIT="$(is_git || echo 1)" awkc -f "$SCRIPT_DIR/common.awk" -f "$SCRIPT_DIR/next.awk" "$PLAN" "$TIMELINE" "$WORKLOG" > "$tmp/2a" 2>&1 \
       || echo "НЕ ПРОЧИТАНО: разбор PLAN/TIMELINE упал (next.awk, код $?) — этап и следующую задачу смотри в PLAN.md сам"
-    if grep -q '[^[:space:]]' "$tmp/2a"; then cat "$tmp/2a"; else echo "НЕ ПРОЧИТАНО: этап не определён — в PLAN.md нет заголовков «## Этап N. …»"; fi
+    if grep -q '[^[:space:]]' "$tmp/2a"; then cat "$tmp/2a"; else echo "НЕ ПРОЧИТАНО: этап не определён — в PLAN.md нет заголовков «## Этап N. …» / «## Stage N. …»"; fi
   } > "$tmp/2"
   # 3. открытое в таблицах плана, наблюдения со сроком + положение из TIMELINE
   { TODAY="$(today)" awkc -f "$SCRIPT_DIR/brief.awk" "$PLAN" "$TIMELINE" 2>&1 \
@@ -572,7 +617,7 @@ cmd_snapshot() {
   mv "$tmp" "$LOCK"
   set_conf "$(snap_key)" "$(today)"
   echo "Снимок: $n файл(ов), дата $(today) → docs/sdd-power/docs.lock"
-  echo "Поставь ту же дату в шапке PLAN.md («снимок от $(today)»)."
+  echo "Поставь ту же дату в шапке PLAN.md («$(t 'снимок от' 'snapshot of') $(today)»)."
 }
 
 # ============================================================ stage
@@ -584,11 +629,11 @@ cmd_stage() {
   local out="$STAGES/$id-$slug.md"
   [ -f "$out" ] && refuse "Уже существует: $(rel "$out") — заполняй его, а не пересоздавай."
   local title
-  title=$(ID="$id" awkc "$SID_FN"'sid($0) == ENVIRON["ID"] { s = $0; sub(/^## Этап [0-9.]+\.[[:space:]]*/, "", s); sub(/[[:space:]]*(—|–|-)[[:space:]]*закрыт.*$/, "", s); print s; exit }' "$PLAN" 2>/dev/null)
-  local tagline='**Тег:** `stage/<ID>` · **Коммиты:** `<sha>..<sha>`'
+  title=$(ID="$id" awkc "$SID_FN"'sid($0) == ENVIRON["ID"] { s = $0; sub(/^## (Этап|Stage) [0-9.]+\.[[:space:]]*/, "", s); sub(/[[:space:]]*(—|–|-)[[:space:]]*(закрыт|closed).*$/, "", s); print s; exit }' "$PLAN" 2>/dev/null)
+  local tagline; tagline=$(t '**Тег:** `stage/<ID>` · **Коммиты:** `<sha>..<sha>`' '**Tag:** `stage/<ID>` · **Commits:** `<sha>..<sha>`')
   local tagrepl=$tagline
-  is_git || tagrepl='**Тег:** нет (проект без git) · **Связь с кодом:** <бэкапы, отчёты задач>'
-  subst "$ASSETS/STAGE.template.md" "$tagline" "$tagrepl" "<ID>" "$id" "<название>" "${title:-<название>}" "<ГГГГ-ММ-ДД>" "$(today)" > "$out"
+  is_git || tagrepl=$(t '**Тег:** нет (проект без git) · **Связь с кодом:** <бэкапы, отчёты задач>' '**Tag:** none (project without git) · **Link to the code:** <backups, task reports>')
+  subst "$ASSETS/STAGE.template.md" "$tagline" "$tagrepl" "<ID>" "$id" "$(t '<название>' '<name>')" "${title:-$(t '<название>' '<name>')}" "$(t '<ГГГГ-ММ-ДД>' '<YYYY-MM-DD>')" "$(today)" > "$out"
   echo "Создан $(rel "$out") — заполни: что сделано, решения с вердиктом, отклонения, как проверить, важно знать дальше."
   echo "Затем: sdd.sh archive-tasks $id"
 }
@@ -600,7 +645,7 @@ cmd_archive() {
   [ -f "$PLAN" ] || die "нет $PLAN"
   local sum; sum=$(ls -1 "$STAGES/$id"-*.md 2>/dev/null | head -1)
   [ -n "${sum:-}" ] || refuse "Нет саммари для этапа $id — сначала: sdd.sh stage $id <slug>"
-  grep -qF "## Состав этапа" "$sum" && refuse "Состав этапа $id уже перенесён в $(rel "$sum") — PLAN.md не тронут."
+  grep -qE "^## (Состав этапа|Stage composition)" "$sum" && refuse "Состав этапа $id уже перенесён в $(rel "$sum") — PLAN.md не тронут."
   ID="$id" awkc "$SID_FN"'sid($0) == ENVIRON["ID"] { f = 1 } END { exit !f }' "$PLAN" || refuse "В PLAN.md нет этапа $id — проверь номер."
 
   local open
@@ -611,17 +656,18 @@ cmd_archive() {
 
   mkdir -p "$SDD/.bak"; cp "$PLAN" "$SDD/.bak/PLAN.$(date +%Y%m%d-%H%M%S).md"
   local body; body=$(mktemp); : > "$body"
-  local tagnote="тег stage/$id"; is_git || tagnote="без git — тега нет"
-  ID="$id" SUM="stages/$(basename "$sum")" BODY="$body" TAG="$tagnote" awkc "$SID_FN"'
+  local tagnote; tagnote=$(t "тег stage/$id" "tag stage/$id"); is_git || tagnote=$(t 'без git — тега нет' 'no git — no tag')
+  ID="$id" SUM="stages/$(basename "$sum")" BODY="$body" TAG="$tagnote" \
+    CLOSED="$(t 'закрыт' 'closed')" SEE="$(t 'см.' 'see')" awkc "$SID_FN"'
     sid($0) == ENVIRON["ID"] {
-      h = $0; if (h !~ /закрыт/) h = h " — закрыт"
-      print h; print "<!-- закрыт: см. " ENVIRON["SUM"] ", " ENVIRON["TAG"] " -->"; print ""
+      h = $0; if (h !~ /закрыт|closed/) h = h " — " ENVIRON["CLOSED"]
+      print h; print "<!-- " ENVIRON["CLOSED"] ": " ENVIRON["SEE"] " " ENVIRON["SUM"] ", " ENVIRON["TAG"] " -->"; print ""
       inb = 1; next }
     inb && (/^## / || /^---[-]*$/) { inb = 0 }
     inb { print > ENVIRON["BODY"]; next }
     { print }' "$PLAN" > "$PLAN.tmp" || { rm -f "$body"; die "не удалось разобрать PLAN.md"; }
   {
-    printf '\n## Состав этапа\n\nАрхив задач этапа из PLAN.md — номера сохранены дословно, на них ссылаются WORKLOG и LESSONS.\n\n'
+    printf '\n%s\n\n%s\n\n' "$(t '## Состав этапа' '## Stage composition')" "$(t 'Архив задач этапа из PLAN.md — номера сохранены дословно, на них ссылаются WORKLOG и LESSONS.' 'An archive of the stage tasks from PLAN.md — the numbers are kept verbatim; WORKLOG and LESSONS reference them.')"
     sed '/^[[:space:]]*$/N;/^\n[[:space:]]*$/D' "$body"
   } >> "$sum"
   mv "$PLAN.tmp" "$PLAN"; rm -f "$body"

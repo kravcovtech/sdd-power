@@ -2,21 +2,21 @@
 
 *[Русская версия](README.md)*
 
-> **Note:** the English skill in `en/` corresponds to version 2. The Russian version at the repository root is at version 4, which adds a knowledge base (LESSONS + PATTERNS + a shared per-stack library), a `brief` session-start digest that replaces reading the tracking files, Claude Code hooks that make "update the tracking together with the code" unskippable, a one-command `setup`, and a 193-check regression suite — see [CHANGELOG.md](CHANGELOG.md). The English translation of v4 is in progress; everything described below still holds, minus the newer tooling.
+A Claude Code skill: discipline for long-running development against existing project documentation — with persistent state tracking, a validator, bases of accumulated experience, and critical verification of the documentation itself.
 
-A Claude Code skill: discipline for long-running development against existing project documentation — with persistent state tracking and critical verification of the documentation itself.
+It's for work that doesn't fit in a single session: the agent comes back to the project a week later with an empty context and has to understand within a minute what's done, what's left, why a particular decision was made, and which rakes have already been stepped on here.
 
-It's for work that doesn't fit in a single session: the agent comes back to the project a week later with an empty context and has to understand within a minute what's done, what's left, and why a particular decision was made.
+**Version 4** is where experience started to accumulate: PATTERNS (verified solutions), a shared per-stack library, the `brief` digest instead of reading the files, and Claude Code hooks that make the rule "the tracking is updated together with the code" unskippable. **In 4.1** the English version caught up with v4 and gained the scripts, a [demo project with filled-in tracking](examples/demo-project-en) appeared, and so did a ready-made [tracking check for CI](examples/ci). What changed between versions and why — in [CHANGELOG.md](CHANGELOG.md).
 
-## Why this exists
+## The three problems it solves
 
-The skill treats two diseases of long-running work with an agent.
-
-**State is lost between sessions.** The context resets. A week later neither the agent nor the human remembers where they stopped or why that approach was chosen. The cure is four tracking files updated at the same moment as the code — not "later".
+**State is lost between sessions.** The context resets. A week later neither the agent nor the human remembers where they stopped or why that approach was chosen. The cure is tracking files updated at the same moment as the code — not "later".
 
 **Blind trust in the documentation.** Documentation is written by people; it goes stale and contains errors. An agent that executes faulty docs literally produces bugs that are hard to explain afterwards. The cure is a verification protocol with an objective criterion: an error is only what can be proven by a code fragment, two contradicting paragraphs, or a runtime failure. "I would do it differently" is not an error and goes into "Improvement proposals".
 
-Both parts only work together with discipline. One "I'll write it up later" and the files can no longer be trusted, which makes them useless.
+**Experience doesn't accumulate.** The same mistakes repeat, good solutions get reinvented in every task. The cure is two bases: LESSONS (mistakes we don't repeat) and PATTERNS (solutions we do), plus a shared per-stack library across all projects.
+
+All three only work together with discipline. One "I'll write it up later" and the files can no longer be trusted, which makes them useless. Hence the main rule: **the tracking exists on disk or it doesn't exist at all.** A plan laid out in the chat disappears with the session — which is why in v4 that rule is backed by a hook, not just by prose.
 
 ## How it works
 
@@ -27,37 +27,77 @@ State lives in `docs/sdd-power/`. The roles of the files don't overlap — that'
 | `PLAN.md` | What is there to do? | Living document, rewritten |
 | `WORKLOG.md` | What was done, and why? | Append-only, newest on top |
 | `TIMELINE.md` | Where are we overall? | Table of stages |
-| `LESSONS.md` | What have we been burned by? | Curated, hard budget |
-| `stages/<ID>.md` | What does a closed stage amount to? | Written once, at closing |
+| `LESSONS.md` | Which mistakes don't we repeat? | Curated, ≤ 20 rules / 20 KB |
+| `PATTERNS.md` | Which solutions do we repeat? | Curated, ≤ 25 solutions / 10 KB |
+| `stages/<ID>-<name>.md` | What does a closed stage amount to? | Written once, at closing |
 
-By default the directory goes into `.gitignore`: this is the agent's working memory, not a repository artifact — it doesn't belong in PR diffs. The consequence is handled inside the skill: anything the team needs must reach the code, the documentation, or CLAUDE.md rather than staying only in the WORKLOG. The bridge between the decision journal and repository history is the short commit SHA recorded in every entry.
+By default the directory is **versioned together with the code**: the files survive a fresh clone, colleagues can see them, and they roll back with the branch. The price is noise in PR diffs; if clean diffs matter to you, `setup --gitignore` keeps the tracking out of git — but then everything the team needs must reach the code, the documentation or CLAUDE.md.
 
-A few decisions that separate this from "keep a TODO file":
+The decisions that separate this from "keep a TODO file":
 
-- **Coverage is checked in both directions.** Every task references a documentation section, and every documentation requirement is either covered by a task or explicitly moved to "Out of scope" with a reason. Otherwise a lost requirement surfaces at the very end.
-- **The stage DoD is verified by commands**, not by a sum of checkboxes. A red run is a "fix and re-run" loop, not a verdict: a closed stage with a red DoD does not exist.
-- **`[x]` only on observable confirmation.** "Should work" and "the change is trivial" don't count as evidence — otherwise the files start lying, and a lying file is worth nothing.
-- **LESSONS.md holds rules, not a bug journal.** "Bug #14 closed 03-12" teaches nothing. "Don't buffer the full result before export — OOM on reports >10MB, use streaming" applies to new code. The budget is 20 rules and ~120 lines, because the file is read in full every session.
-- **The strongest consolidation is turning a rule into a check.** What a test, a linter, or CI can catch shouldn't live as text betting on a future session's memory.
-- **The documentation snapshot is dated.** Docs changed — re-sync the plan, don't work from memory.
-- **Scope is held.** Duplication and dead code noticed along the way become tasks in PLAN.md, not part of the current diff. The exception is a finding that physically blocks the task.
-- **The infrastructure repairs itself.** A project started with an earlier version of the skill is silently brought up to the current one on the next run: files move into `docs/sdd-power/`, `stages/`, the CLAUDE.md pointer line, and the `.gitignore` entry are added. Old entries are never rewritten.
+- **The infrastructure is deployed as the first action** — before studying the docs, before the plan, before the questions. The first reply of a session contains the output of `setup` or `brief`: talking about created files does not substitute for created files.
+- **A session starts with a digest, not with reading everything.** `brief` returns the tracking problems, documentation drift, commits that bypassed the tracking, the current stage, the next task, lessons and solutions for roughly one third of the volume of reading the files in full. The whole of PLAN.md is opened when planning, re-syncing and closing a stage.
+- **Rules that can be checked mechanically became a check.** `validate` parses the content: a stage without a DoD, a stage in the plan without a TIMELINE row, "completed" without a summary, an `[x]` task whose number is never mentioned in WORKLOG, work outside the plan, dates out of sync, knowledge-base budgets in kilobytes. Errors are fixed before any code; warnings are triaged.
+- **Hooks make the discipline unskippable.** `setup --hooks` installs SessionStart (the digest arrives in context by itself) and PostToolUse on `git commit` (a commit without a WORKLOG entry carrying its SHA returns the reason). The rule "update the tracking together with the code" was broken as prose in every project.
+- **Nothing enters the knowledge base without proof.** A rule in LESSONS carries a reason linking to WORKLOG, a commit or a discrepancy; a solution in PATTERNS carries a sample in the code (`path:line` or a SHA) and what verified it. A solution ending up in the final code proves nothing by itself; "several things changed at once" is `unclear` and does not go into the base.
+- **The strongest form of consolidation is turning a rule into a check.** What a test, a linter or CI can catch shouldn't live as text betting on a future session's memory.
+- **Documentation drift is caught by hashes.** `snapshot` records the paths and SHA-256 of the docs; every session `brief` says which file changed and demands a plan re-sync.
+- **Coverage is checked in both directions.** Every task references a documentation section, and every documentation requirement is either covered by a task or explicitly moved to "Out of scope" with a reason.
+- **The stage DoD is verified by commands**, not by a sum of checkboxes, and is complemented by verification in three dimensions: completeness, correctness, coherence ("we decided one thing, the code does another" is the most expensive finding, because tests don't see it).
+- **PLAN doesn't accumulate history.** At stage close `archive-tasks` moves the task list into the summary, leaving the heading with a link; task numbers are kept verbatim, so references from WORKLOG and LESSONS keep working.
+- **Scope is held.** Duplication and dead code noticed along the way become a task in PLAN.md, not part of the current diff.
+- **Old projects are picked up with one command.** `setup` collects tracking files from earlier versions, places the `<!-- sdd-power -->` anchor in CLAUDE.md (which activates the skill even in a session where the user's phrasing didn't trigger it) and switches the newer WORKLOG checks on from the current date, so old entries don't turn red.
+
+## What it gives you in practice
+
+- **A session starts with work, not archaeology.** The digest arrives in context via the hook — the agent immediately knows the stage, the next task and the open questions instead of re-reading files or, worse, guessing.
+- **A shorter context is cheaper and more accurate.** The digest instead of a full read saves about two thirds of the volume at startup, and SKILL.md in v4 is half as long: details load on demand. The freed context goes to the task.
+- **A checkmark means work.** `[x]` goes in only on observable confirmation, and the commit hook keeps the code and the journal from drifting apart. The tracking can be trusted — otherwise it's worse than not having it.
+- **A decision doesn't have to be remembered.** A month later "why is it like this here" is answered by WORKLOG with the SHA, and "what was in stage 2" by a 40-line summary instead of ten chronological entries.
+- **Mistakes don't repeat and solutions aren't reinvented.** LESSONS and PATTERNS are read every session; what is common to the stack is raised into the library and works on the next project already.
+- **Errors in the spec are found before implementation, not after.** The critical pass over the docs at the start and the hash snapshot mean discrepancies become findings in the plan rather than bugs in the code.
+- **An interrupted session doesn't cost a rework.** The state is on disk, unclosed `[~]` items are triaged at the start of the next session, and work continues from the break.
+- **Manual work done outside the agent isn't lost.** Commits without a journal entry show up in every digest until they're accounted for — the bookmark only moves across accounted commits.
+
+## Commands
+
+One idempotent script does everything — it never overwrites existing files:
+
+```bash
+SDD=~/.claude/skills/sdd-power/scripts
+
+bash "$SDD/sdd.sh" setup --name "Project" --docs "docs/spec.md" --hooks   # initialization: new project, old tracking, existing code
+bash "$SDD/sdd.sh" brief                      # session start: checks, stage, next task, lessons, solutions
+bash "$SDD/sdd.sh" validate                   # the full parse of the files' content
+bash "$SDD/sdd.sh" next                       # stage, DoD, next task, a draft WORKLOG entry
+bash "$SDD/sdd.sh" snapshot --docs "docs/spec.md"   # record a documentation snapshot
+bash "$SDD/sdd.sh" stage 2 auth               # a draft summary for a closed stage
+bash "$SDD/sdd.sh" archive-tasks 2            # move the stage task list from PLAN into the summary
+bash "$SDD/sdd.sh" promote --kind pattern --text "…"   # raise a solution into the shared stack library
+bash "$SDD/sdd.sh" library                    # show the stack library
+```
+
+The project root comes from `git rev-parse --show-toplevel`, otherwise the current directory; set it explicitly with `--root DIR`. The `--strict` option returns exit code 1 on errors — for CI. The agent calls the script itself; you need it by hand only to pick up an old project once.
+
+Without bash the skill works in manual mode — SKILL.md holds the same steps as ordinary commands, but the digest, the validator and drift detection won't be available.
 
 ## What it doesn't do
 
 - This is a discipline, not an autopilot. The files are worth exactly as much as the honesty they're filled in with; an agent that marks `[x]` without verifying breaks the system faster than not having it.
+- The validator checks structure and consistency, not meaning. It catches a stage without a DoD and a checkmark without a worklog entry, but it can't tell an honest entry from an invented one.
+- The commit hook only sees commits made from Claude Code sessions. Work done by hand or in the IDE is caught not by the hook but by the digest — a list of commits with no journal entry.
 - It doesn't replace documentation and won't write it for you. With no coherent source of requirements there's nothing to build a plan on.
 - It doesn't settle architectural forks by itself. Questions whose answer changes the data model are escalated to the user before any code.
 - It's overkill for a one-off small fix in a single session — no need to deploy the ceremony.
-- The tracking won't survive a fresh clone and isn't visible to colleagues: it is deliberately outside git.
 
 ## Installation
 
-The English version lives in `en/` and is installed by copying that directory:
+The English version is a self-contained copy of the skill in `en/` (templates, references, scripts and tests) and is installed by copying that directory:
 
 ```bash
 git clone https://github.com/kravcovtech/sdd-power.git /tmp/sdd-power \
-  && cp -r /tmp/sdd-power/en ~/.claude/skills/sdd-power
+  && cp -r /tmp/sdd-power/en ~/.claude/skills/sdd-power \
+  && chmod +x ~/.claude/skills/sdd-power/scripts/sdd.sh
 ```
 
 Windows (PowerShell):
@@ -67,62 +107,100 @@ git clone https://github.com/kravcovtech/sdd-power.git $env:TEMP\sdd-power
 Copy-Item -Recurse "$env:TEMP\sdd-power\en" "$env:USERPROFILE\.claude\skills\sdd-power"
 ```
 
-For a single project, copy `en/` to `.claude/skills/sdd-power` inside the repository instead.
+For a single project, copy `en/` to `.claude/skills/sdd-power` inside the repository instead. To update, repeat the copy.
 
-Restart Claude Code. The skill triggers on phrases like "start development from the docs" or "pick up where we stopped", and also whenever the project already has a `docs/sdd-power/` directory.
+Restart Claude Code. The skill triggers on phrases like "initialize the project", "start development from the docs" or "pick up where we stopped", and also whenever the project already has a `docs/sdd-power/` directory or the anchor in CLAUDE.md.
 
-## Usage
+## How to use it
 
 **First session** — initialization:
 
-> Start development from the documentation in `docs/`
+> Initialize the project from the documentation in `docs/`
 
-The agent reads the documentation with a critical eye, creates `docs/sdd-power/`, decomposes the requirements into stages and tasks, shows the discrepancies and open questions it found — and waits for you to confirm the plan before the first line of code.
+As its first action the agent runs `setup`: deploys `docs/sdd-power/`, places the anchor in CLAUDE.md, detects the stack, records a documentation snapshot and offers the hooks. Then it reads the documentation with a critical eye, decomposes the requirements into stages and numbered tasks, shows the discrepancies and open questions it found — and waits for you to confirm the plan before the first line of code.
 
 **Every session after** — continuation:
 
 > Continue development
 
-The agent reads the tracking files, reconciles them with the actual state of the code (the files can lie — work may have been done without it), deals with unclosed `[~]` items, and tells you in two sentences where you stopped and what comes next.
+The digest arrives in context by itself (if the hooks are installed). The agent reconciles the files with the actual state of the code, deals with unclosed `[~]` items, and tells you in two sentences where you stopped and what comes next.
 
-Useful phrases: "check against the plan", "record progress", "where did we leave off", "close the stage".
+Useful phrases: "check against the plan", "check the tracking", "record progress", "where did we leave off", "close the stage", "record a lesson", "record a solution".
+
+## Picking up an existing project
+
+If development is already under way and there's no tracking, or it sits at old paths:
+
+```bash
+bash ~/.claude/skills/sdd-power/scripts/sdd.sh setup --root /path/to/project --docs "docs/spec.md" --hooks
+bash ~/.claude/skills/sdd-power/scripts/sdd.sh validate --root /path/to/project
+```
+
+`setup` is idempotent: it collects files from earlier versions of the skill, creates what's missing and clobbers nothing. On a real project `validate` usually finds genuine defects right away — a stage without a DoD, a closed task with no trace in the worklog.
+
+## What filled-in tracking looks like
+
+[`examples/demo-project-en`](examples/demo-project-en) is a synthetic "Bookshelf" project (demo data, not anyone's real code) with a complete `docs/sdd-power/`: stage 1 closed with a summary and its task list moved, stage 2 in progress with `[x]`, `[~]` and `[ ]`, stage 3 in broad strokes, filled-in tables of discrepancies, questions, findings and observations, LESSONS with a "Reason" and PATTERNS with a "Sample" in the code. The Russian twin is [`examples/demo-project`](examples/demo-project).
+
+The example is useful two ways: read it before setting up tracking of your own, and run the validator on it to see what clean output looks like:
+
+```bash
+bash scripts/sdd.sh validate --strict --root examples/demo-project-en
+```
+
+Both demo projects are checked by this repository's CI, so the example never drifts from the scripts.
+
+## Checking the tracking in CI
+
+`validate --strict` returns exit code 1 on errors — so it can be a pipeline step next to the tests: a PR with code and no trace in the tracking is visible immediately rather than a month later. Ready-made templates are in [`examples/ci/`](examples/ci): GitHub Actions, GitLab CI and a local pre-commit, with two ways to wire it up (copy `scripts/` into your repository, or clone the skill on the fly). The runner doesn't need the skill — five files from `scripts/` are enough.
+
+The step only makes sense if the tracking is versioned: with `setup --gitignore` there will be no files in CI.
+
+## Languages
+
+The Russian version lives at the repository root, the English one in `en/`; each keeps its files in its own language, and the parsing is bilingual: `## Этап` and `## Stage`, `**DoD этапа:**` and `**Stage DoD:**`, `Основание`/`Basis`, `**Коммит:**`/`**Commit:**`, the statuses `в работе`/`in progress` — one codebase understands both. `setup` detects the project's language from the templates and records it in `config.yml` (`--lang ru|en` sets it explicitly); the markers the script writes into the files follow it: `— closed` instead of `— закрыт`, `## Stage composition`, the CLAUDE.md anchor.
+
+What's missing: **the scripts' diagnostics remain Russian** — `brief` and `validate` print "ОШИБКА" (error), "ПРЕДУПРЕЖДЕНИЕ" (warning) and their explanations in Russian even on an English project. That is a deliberate trade-off: localizing the messages would mean maintaining two sets of texts and rewriting the regression suite, which asserts on output lines. For the agent this output is data, not an interface; the content of your files stays in your project's language.
 
 ## Repository layout
 
 ```
 .
-├── README.md                             # Russian
-├── README.en.md                          # English
+├── README.md                         # Russian
+├── README.en.md                      # English
+├── CHANGELOG.md                      # what changed between versions and why
 ├── LICENSE
-├── SKILL.md                              # Russian skill (repository root)
-├── assets/                               # Russian tracking templates
-├── references/
-│   └── docs-verification.md
-└── en/                                   # self-contained English skill
+├── SKILL.md                          # the core: modes, protocol, update rules (Russian)
+├── scripts/                          # sdd.sh + four awk modules + the commit hook
+├── assets/                           # tracking file templates
+├── references/                       # loaded on demand
+├── tests/run.sh                      # the skill's regression checks, English tracking included
+├── examples/
+│   ├── demo-project/                 # demo data: a filled-in docs/sdd-power (RU)
+│   ├── demo-project-en/              # the same in English
+│   └── ci/                           # tracking-step templates: Actions, GitLab, pre-commit
+├── .github/workflows/ci.yml          # tests + validate --strict on the demo projects
+└── en/                               # the self-contained English copy of the skill
     ├── SKILL.md
     ├── assets/
-    │   ├── PLAN.template.md
-    │   ├── WORKLOG.template.md
-    │   ├── TIMELINE.template.md
-    │   ├── LESSONS.template.md
-    │   └── STAGE.template.md
-    └── references/
-        └── docs-verification.md
+    ├── references/
+    ├── scripts/                      # a byte-for-byte copy of the root scripts
+    └── tests/
 ```
 
-The Russian version sits at the root so that a plain `git clone` into `~/.claude/skills/` installs it directly; `en/` is a self-contained copy of the same skill.
+The Russian version sits at the root so that a plain `git clone` into `~/.claude/skills/` installs it directly.
 
-`references/docs-verification.md` is loaded only when in doubt — the objectivity test, a catalog of error types with examples, borderline cases (the docs demand something insecure; the docs contradict working code; an error is found in an already implemented part), and the escalation format.
+`references/` is loaded only when needed: `init.md` (initialization mode in detail), `knowledge.md` (the knowledge bases: proof, budgets, consolidation), `stage-close.md` (the stage-closing ritual), `docs-verification.md` (borderline cases: a documentation error or a matter of taste).
 
 ## Roadmap
 
-- [ ] A command for a quick tracking audit against the code
-- [ ] An example filled-in `docs/sdd-power/` on a demo project
-- [ ] A variant with tracking inside git — for teams that need shared state
+- [ ] A tracking variant for teams: a shared `docs/sdd-power` marking who owns which stage
+- [ ] Localized validator diagnostics (today they are Russian even on an English project)
+- [ ] A command for a quick reconciliation of the tracking against the code — not just structure, but "is what's in the diff written down"
 
 ## Contributing
 
-Did the system fall apart on your project, did the files drift from the code, or did the documentation-verification protocol produce a false positive? Open an issue with the concrete scenario or send a pull request. The most valuable cases are the ones where the discipline breaks in practice — that's where the rules come from. Keep the Russian and English versions in sync.
+Did the system fall apart on your project, did the files drift from the code, did the validator produce a false positive or the hook block a legitimate commit? Open an issue with the concrete scenario or send a pull request — and run `bash tests/run.sh` before sending it. The most valuable cases are the ones where the discipline breaks in practice: that's where the rules and the checks come from. Keep the Russian and English versions in sync.
 
 ## License
 

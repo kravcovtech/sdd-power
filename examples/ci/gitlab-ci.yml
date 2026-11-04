@@ -1,0 +1,17 @@
+# Фрагмент для .gitlab-ci.yml: проверка трекинга sdd-power отдельной job.
+# scripts/ вендорены в tools/sdd/ (см. examples/ci/README.md); для клона на лету
+# раскомментируйте строку с git clone и замените SDD.
+
+sdd-tracking:
+  stage: test
+  image: alpine:3.20
+  variables:
+    SDD: tools/sdd
+  before_script:
+    - apk add --no-cache bash git coreutils gawk
+    # - git clone --depth 1 https://github.com/kravcovtech/sdd-power.git /tmp/sdd-power && export SDD=/tmp/sdd-power/scripts
+  script:
+    - bash "$SDD/sdd.sh" validate --strict --root .
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

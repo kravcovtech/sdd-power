@@ -10,12 +10,12 @@ F == "PLAN.md" {
   if ((id = sid($0)) != "") {
     if (cur != "") fin[cur] = pn - 1
     ns++; sorder[ns] = id; head[id] = $0; start[id] = pn; cur = id; inplan[id] = 1
-    if ($0 ~ /(—|–|-)[[:space:]]*закрыт/) closed[id] = 1
+    if ($0 ~ /(—|–|-)[[:space:]]*(закрыт|closed)/) closed[id] = 1
     k = tickets($0, tk); for (j = 1; j <= k; j++) if (!(tk[j] in ptk)) ptk[tk[j]] = id
     next
   }
   if ($0 ~ /^## / || $0 ~ /^---[-]*$/) { if (cur != "") { fin[cur] = pn - 1; cur = "" } }
-  else if (cur != "" && $0 ~ /^<!--[[:space:]]*закрыт/) closed[cur] = 1
+  else if (cur != "" && $0 ~ /^<!--[[:space:]]*(закрыт|closed)/) closed[cur] = 1
   else if (cur != "" && $0 ~ /^- \[.\]/) { n = num($0); if (n != "?") { nt++; known[n] = nt; tstage[nt] = cur } }
   next
 }
@@ -78,7 +78,7 @@ END {
   printf "Прогресс: закрыто %d из %d", done[id] + 0, total[id] + 0
   if (blocked[id]) printf " · заблокировано %d", blocked[id]
   print ""
-  for (n = start[id]; n <= fin[id]; n++) if (P[n] ~ /^\*\*DoD этапа:\*\*/) { print P[n]; break }
+  for (n = start[id]; n <= fin[id]; n++) if (P[n] ~ /^\*\*(DoD этапа|Stage DoD):\*\*/) { print P[n]; break }
 
   n = (id in wip) ? wip[id] : ((id in todo) ? todo[id] : 0)
   print ""

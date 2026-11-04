@@ -23,10 +23,10 @@ F == "PLAN.md" {
   n = split($0, c, "|"); st = ""
   for (i = n; i >= 1; i--) { x = trim(c[i]); if (x != "") { st = x; break } }
   kind = ""
-  if (sec ~ /^Открытые вопросы/ && st !~ /решён|снят|закрыт|отвечен|не актуал/) kind = "Вопрос"
-  else if (sec ~ /^Расхождения/ && st !~ /^(исправлено|учтено|вне объёма)/) kind = "Расхождение"
-  else if (sec ~ /^Найдено попутно/ && $0 ~ /высок/ && st !~ /сделано|исправлено|закрыт|в задаче/) kind = "Попутно (высокий)"
-  else if (sec ~ /^Наблюдения/ && st !~ /проверено|снято|закрыт|отменено|в задаче/) {
+  if (sec ~ /^(Открытые вопросы|Open questions)/ && st !~ /решён|снят|закрыт|отвечен|не актуал|resolved|dropped|closed|answered|obsolete/) kind = "Вопрос"
+  else if (sec ~ /^(Расхождения|Documentation discrepancies)/ && st !~ /^(исправлено|учтено|вне объёма|fixed|accounted|out of scope)/) kind = "Расхождение"
+  else if (sec ~ /^(Найдено попутно|Noticed along the way)/ && $0 ~ /высок|high/ && st !~ /сделано|исправлено|закрыт|в задаче|done|fixed|closed|in task/) kind = "Попутно (высокий)"
+  else if (sec ~ /^(Наблюдения|Observations)/ && st !~ /проверено|снято|закрыт|отменено|в задаче|checked|dropped|closed|cancelled|in task/) {
     # | # | Что проверить | Задача | Срок | Статус | — срок наступил → наблюдение становится задачей
     d = (n >= 5) ? firstdate(c[5]) : ""
     kind = (d != "" && TODAY != "" && d <= TODAY) ? "Наблюдение — СРОК НАСТУПИЛ" : "Наблюдение"
@@ -40,7 +40,7 @@ F == "PLAN.md" {
 }
 
 F == "TIMELINE.md" {
-  if ($0 ~ /^\*\*(Текущее положение|Следующий шаг):\*\*/) tline[++tn] = $0
+  if ($0 ~ /^\*\*(Текущее положение|Следующий шаг|Current position|Next step):\*\*/) tline[++tn] = $0
   next
 }
 

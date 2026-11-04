@@ -1,0 +1,8 @@
+# sdd-power: настройки проекта
+project: Bookshelf
+stack: python
+mode: docs
+code: local
+hooks: off
+lang: ru
+snapshot_date: 2026-10-20
