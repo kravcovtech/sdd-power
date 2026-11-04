@@ -2,7 +2,7 @@
 
 *[Русская версия](README.md)*
 
-> **Note:** the English skill in `en/` currently corresponds to version 2. The Russian version at the repository root is at version 3, which adds an executable helper script (`scripts/sdd.sh`), a tracking validator, and hash-based documentation-drift detection — see [CHANGELOG.md](CHANGELOG.md). The English translation of v3 is in progress; everything described below still holds, minus the tooling.
+> **Note:** the English skill in `en/` corresponds to version 2. The Russian version at the repository root is at version 4, which adds a knowledge base (LESSONS + PATTERNS + a shared per-stack library), a `brief` session-start digest that replaces reading the tracking files, Claude Code hooks that make "update the tracking together with the code" unskippable, a one-command `setup`, and a 193-check regression suite — see [CHANGELOG.md](CHANGELOG.md). The English translation of v4 is in progress; everything described below still holds, minus the newer tooling.
 
 A Claude Code skill: discipline for long-running development against existing project documentation — with persistent state tracking and critical verification of the documentation itself.
 
