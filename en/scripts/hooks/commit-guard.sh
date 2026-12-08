@@ -14,11 +14,21 @@ dir=${CLAUDE_PROJECT_DIR:-$PWD}
 command -v cygpath >/dev/null 2>&1 && dir=$(cygpath -u "$dir")
 root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || exit 0
 command -v cygpath >/dev/null 2>&1 && root=$(cygpath -u "$root")
-wl="$root/docs/sdd-power/WORKLOG.md"
-[ -f "$wl" ] || exit 0
+# Поддержка вложенного подпроекта (docs/sdd-power ближе к cwd, чем корень git)
+troot=""
+cur="$dir"
+while :; do
+  if [ -f "$cur/docs/sdd-power/WORKLOG.md" ]; then troot="$cur"; break; fi
+  [ "$cur" = "$root" ] || [ "$cur" = "/" ] || [ -z "$cur" ] && break
+  cur=$(dirname "$cur")
+done
+[ -n "$troot" ] || exit 0
+wl="$troot/docs/sdd-power/WORKLOG.md"
+cfg="$troot/docs/sdd-power/config.yml"
+[ -f "$cfg" ] && grep -qiE '^status:[[:space:]]*archived[[:space:]]*$' "$cfg" && exit 0
 
 ct=$(git -C "$root" log -1 --format=%ct 2>/dev/null) || exit 0
-[ $(( $(date +%s) - ct )) -le 300 ] || exit 0
+[ $(( $(date +%s) - ct )) -le 1800 ] || exit 0
 git -C "$root" log -1 --format=%B | grep -qF '[skip-sdd]' && exit 0
 sha=$(git -C "$root" rev-parse --short=7 HEAD)
 
@@ -35,8 +45,16 @@ if [ -n "$stale" ]; then
   exit 0
 fi
 
-git -C "$root" show --name-only --format= HEAD | grep -qx 'docs/sdd-power/WORKLOG.md' && exit 0
+# Коммит с WORKLOG.md ИЛИ чисто трекинговый коммит (только docs/sdd-power/*, например закрытие этапа) — легитимен без [skip-sdd]
+rel_prefix=""
+if [ "$troot" != "$root" ]; then rel_prefix="${troot#"$root"/}/"; fi
+sdd_prefix="${rel_prefix}docs/sdd-power/"
+changed=$(git -C "$root" show --name-only --format= HEAD)
+printf '%s\n' "$changed" | grep -qx "${sdd_prefix}WORKLOG.md" && exit 0
+if [ -n "$changed" ] && printf '%s\n' "$changed" | awk -v p="$sdd_prefix" 'NF { n++; if (index($0, p) == 1) s++ } END { exit !(n > 0 && s == n) }'; then
+  exit 0
+fi
 grep -qF "$sha" "$wl" && exit 0
 
-printf '{"decision":"block","reason":"sdd-power: коммит %s сделан, а в docs/sdd-power/WORKLOG.md записи о нём нет. Добавь запись сверху: номер задачи, что сделано, «Коммит: `%s`», чем проверено; отметь задачу в PLAN.md и статус в TIMELINE.md. Служебный коммит без записи — пометь [skip-sdd] в сообщении."}\n' "$sha" "$sha"
+printf '{"decision":"block","reason":"sdd-power: коммит %s сделан, а в docs/sdd-power/WORKLOG.md записи о нём нет. Добавь запись через `sdd.py log` (или сверху WORKLOG.md) с `Коммит: %s`, отметь задачу в PLAN.md и статус в TIMELINE.md. Совет: коммить трекинг вместе с кодом (`Коммит: записывается с кодом`), чтобы не плодить второй коммит."}\n' "$sha" "$sha"
 exit 0

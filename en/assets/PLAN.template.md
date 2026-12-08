@@ -5,7 +5,7 @@ Last updated: <date time>
 
 Numbers and volumes taken from the documentation reflect the state at the snapshot date. Docs changed → re-sync the plan and take a new snapshot date (with a WORKLOG entry).
 
-Statuses: `[ ]` not started · `[~]` in progress · `[x]` done and verified · `[!]` blocked
+Statuses: `[ ]` not started · `[~]` in progress · `[x]` done and verified · `[!]` blocked · `[-]` deferred/dropped
 
 `[x]` goes in only on observable confirmation that it works. Not verified — stays `[~]` with a note.
 Task size: roughly one commit and one working session. Doesn't fit — decompose it.

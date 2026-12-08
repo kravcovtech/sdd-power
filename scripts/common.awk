@@ -8,7 +8,7 @@ function sid(s,   t, p) {
   p = (index(s, "## Этап ") == 1) ? "## Этап " : ((index(s, "## Stage ") == 1) ? "## Stage " : "")
   if (p == "") return ""
   t = substr(s, length(p) + 1)
-  if (!match(t, /^[0-9]+(\.[0-9]+)*\./)) return ""
+  if (!match(t, /^[0-9]+([.-][0-9]+)*\./)) return ""
   return substr(t, 1, RLENGTH - 1)
 }
 function parent(n,   k) { k = n; sub(/\.[0-9]+$/, "", k); return k }

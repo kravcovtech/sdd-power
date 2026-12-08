@@ -36,12 +36,14 @@ It deploys `docs/sdd-power/`, places an anchor in CLAUDE.md (and AGENTS.md), det
 
 | Command | When |
 |---|---|
-| `brief` | at the start of every session and after `/compact`: tracking problems, documentation drift, commits that bypassed the tracking, the current stage and the next task, what's open in the plan, LESSONS, PATTERNS, the stack library |
-| `validate` | the full list of findings; after manual edits and before closing a stage |
-| `next` | the current stage, its DoD, the next task and a draft WORKLOG entry |
+| `brief` | at the start of every session and after `/compact`: tracking problems, documentation drift, commits that bypassed the tracking, the current stage and the next task, what's open in the plan, LESSONS, PATTERNS, `_common` + stack libraries (per-section budgets prevent truncation) |
+| `validate` | the full list of findings (including `stage/<ID>` git tags, mega-rule & TIMELINE length checks); after manual edits and before closing a stage |
+| `next` | the current stage, its DoD, the next task (skips deferred `[-]` tasks/stages) |
+| `log --title "..." --done-text "..." [--done 1.1] [--commit with-code\|<sha>]` | atomic UTF-8 LF prepend to `WORKLOG.md` + auto-updates `PLAN`/`TIMELINE` dates and `[x]` checkboxes (`scripts/sdd.py`) |
+| `close <ID> <slug>` | unified stage-close pipeline: `stage` → `archive-tasks` → `git tag stage/<ID>` → `TIMELINE` → prune `.bak/` → `validate` (`scripts/sdd.py`) |
+| `compact [--keep 50] [--days 60]` | rotates old `WORKLOG.md` entries to `archive/WORKLOG-YYYY.md` and resolved `PLAN.md` table rows to `archive/PLAN-closed.md` (`scripts/sdd.py`) |
 | `snapshot --docs "…"` | record a documentation snapshot (after a re-sync — record it again) |
-| `stage <ID> <slug>` · `archive-tasks <ID>` | closing a stage |
-| `promote --kind lesson\|pattern --text "…"` · `library` | the shared stack library |
+| `promote --kind lesson\|pattern --text "…" [--stack _common\|<stack>]` · `library` | shared cross-project library (`_common` + per-stack) |
 
 Options: `--root DIR` (the git root by default), `--code remote` (code lives only on a server), `--docs` may repeat (a file with spaces, or outside the project, goes in its own option), `--gitignore` (keep the tracking out of git — then everything the team needs must reach the code, the docs or CLAUDE.md), `--strict` (exit code 1 on errors — for CI).
 

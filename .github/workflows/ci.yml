@@ -13,18 +13,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Синтаксис shell-скриптов
+      - name: Синтаксис shell и Python скриптов
         run: |
           for f in scripts/sdd.sh scripts/hooks/*.sh tests/run.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/sdd.py scripts/sync_install.py antigravity/hooks/*.py tests/test_sdd_v5.py
 
-      - name: Регрессионные тесты
+      - name: Регрессионные тесты (v5 Python)
+        run: python3 tests/test_sdd_v5.py
+
+      - name: Регрессионные тесты (bash/awk)
         run: bash tests/run.sh
 
       # Проверка трекинга — отдельный шаг пайплайна: ошибка в PLAN/WORKLOG/TIMELINE
       # роняет сборку так же, как упавший тест. Тот же шаг копируется в проекты пользователей,
       # см. examples/ci/.
       - name: Трекинг демо-проекта (RU)
-        run: bash scripts/sdd.sh validate --strict --root examples/demo-project
+        run: |
+          python3 scripts/sdd.py validate --strict --root examples/demo-project
+          bash scripts/sdd.sh validate --strict --root examples/demo-project
 
       - name: Трекинг демо-проекта (EN)
-        run: bash scripts/sdd.sh validate --strict --root examples/demo-project-en
+        run: |
+          python3 scripts/sdd.py validate --strict --root examples/demo-project-en
+          bash scripts/sdd.sh validate --strict --root examples/demo-project-en

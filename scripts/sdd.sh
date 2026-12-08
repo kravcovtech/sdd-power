@@ -28,6 +28,7 @@ ASSETS="$SKILL_DIR/assets"
 
 CMD=${1:-help}
 [ $# -gt 0 ] && shift
+ORIG_ARGS=("$@")
 
 ROOT="" NAME="" STACK="" KIND="" TEXT="" CODE="" MODE="" LANG_OPT=""
 DOCS=()
@@ -525,6 +526,11 @@ cmd_brief() {
   for f in $TRACK_FILES; do
     [ -f "$SDD/$f" ] || { echo "== sdd-power: трекинг неполный"; infra_report; echo "→ sdd.sh setup восстановит недостающее"; return 0; }
   done
+  if [ "$(get_conf status)" = archived ]; then
+    echo "== sdd-power: сводка $(basename "$ROOT") ($(now))"
+    echo "Статус: archived (архивный трекинг — работа перенесена или завершена)."
+    return 0
+  fi
   local tmp; tmp=$(mktemp -d)
   # 1. состояние: только проблемы и вердикт
   { infra_report > "$tmp/ir"; grep -v '^Инфраструктура: на месте$' "$tmp/ir"
@@ -544,7 +550,7 @@ cmd_brief() {
   # 2. текущий этап
   # сбой разбора называется прямо: пустой раздел читается как «нечего делать»
   { echo "## Текущий этап"
-    NOGIT="$(is_git || echo 1)" awkc -f "$SCRIPT_DIR/common.awk" -f "$SCRIPT_DIR/next.awk" "$PLAN" "$TIMELINE" "$WORKLOG" > "$tmp/2a" 2>&1 \
+    NOGIT="$(is_git || echo 1)" HOOKMODE="$HOOKMODE" awkc -f "$SCRIPT_DIR/common.awk" -f "$SCRIPT_DIR/next.awk" "$PLAN" "$TIMELINE" "$WORKLOG" > "$tmp/2a" 2>&1 \
       || echo "НЕ ПРОЧИТАНО: разбор PLAN/TIMELINE упал (next.awk, код $?) — этап и следующую задачу смотри в PLAN.md сам"
     if grep -q '[^[:space:]]' "$tmp/2a"; then cat "$tmp/2a"; else echo "НЕ ПРОЧИТАНО: этап не определён — в PLAN.md нет заголовков «## Этап N. …» / «## Stage N. …»"; fi
   } > "$tmp/2"
@@ -571,7 +577,7 @@ cmd_brief() {
     for part in 1 2 3 4 5 6 7; do
       [ -s "$tmp/$part" ] || continue
       n=$( { printf '%s\n\n' "$out"; cat "$tmp/$part"; } | nchars)
-      if [ "$n" -le "$HOOK_CAP" ] || [ "$part" -le 2 ]; then out=$(printf '%s\n\n%s' "$out" "$(cat "$tmp/$part")"); continue; fi
+      if [ "$n" -le "$HOOK_CAP" ] || [ "$part" -le 3 ]; then out=$(printf '%s\n\n%s' "$out" "$(cat "$tmp/$part")"); continue; fi
       # не влезает целиком: базы знаний — целыми строками с явной пометкой, остальное — пропуск
       left=$(( HOOK_CAP - $(printf '%s' "$out" | nchars) - 250 ))
       if [ "$part" -ge 5 ] && [ "$left" -gt 1000 ]; then
@@ -727,11 +733,12 @@ install_hooks() {
   local dst="$ROOT/.claude/sdd-power/scripts"
   mkdir -p "$dst/hooks"
   cp "$SCRIPT_DIR/sdd.sh" "$SCRIPT_DIR/common.awk" "$SCRIPT_DIR/validate.awk" "$SCRIPT_DIR/next.awk" "$SCRIPT_DIR/brief.awk" "$dst/"
+  [ -f "$SCRIPT_DIR/sdd.py" ] && cp "$SCRIPT_DIR/sdd.py" "$dst/"
   cp "$SCRIPT_DIR/hooks/commit-guard.sh" "$dst/hooks/"
   echo "  скрипты скопированы в .claude/sdd-power/scripts (версионируются с проектом, хуки не зависят от места скилла)"
   local settings="$ROOT/.claude/settings.json"
   # упавшая сводка не должна выглядеть как проект без трекинга: строка-замена попадает в контекст вместо неё
-  local c1='bash "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/sdd.sh" brief --hook --root "$CLAUDE_PROJECT_DIR" || echo "sdd-power: сводка НЕ построена (код $?) — трекинг в проекте есть; запусти sdd.sh brief вручную до работы"'
+  local c1='python "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/sdd.py" brief --hook --root "$CLAUDE_PROJECT_DIR" 2>/dev/null || bash "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/sdd.sh" brief --hook --root "$CLAUDE_PROJECT_DIR" || echo "sdd-power: сводка НЕ построена (код $?) — трекинг в проекте есть; запусти sdd.sh brief вручную до работы"'
   local c2='bash "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/hooks/commit-guard.sh"'
   if ! find_python; then
     echo "  Python не найден — впиши хуки в .claude/settings.json вручную:"
@@ -828,6 +835,10 @@ case "$CMD" in
   archive-tasks) cmd_archive ;;
   promote) cmd_promote ;;
   library) cmd_library ;;
+  log|close|compact)
+    find_python || die "команда $CMD требует Python 3 (scripts/sdd.py)"
+    exec "$PYTHON" "$SCRIPT_DIR/sdd.py" "$CMD" "${ORIG_ARGS[@]}"
+    ;;
   help|--help|-h) cmd_help ;;
   *) echo "неизвестная команда: $CMD"; cmd_help; exit 2 ;;
 esac

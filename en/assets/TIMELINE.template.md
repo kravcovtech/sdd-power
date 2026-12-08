@@ -3,7 +3,7 @@
 The chronology of stages in broad strokes: a view from above, so that the state of things is clear within a minute.
 One row = one stage from PLAN.md. Details go in WORKLOG.md, tasks in PLAN.md. Don't duplicate them here.
 
-Statuses: `not started` · `in progress` · `completed` · `blocked` · `cancelled`
+Statuses: `not started` · `in progress` · `completed` · `blocked` · `deferred` · `cancelled`
 
 | Stage | Status | Started | Completed | Summary | Comment |
 |---|---|---|---|---|---|

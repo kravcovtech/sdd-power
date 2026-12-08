@@ -45,10 +45,12 @@ F == "PLAN.md" {
     nt++; tstage[nt] = cur; tstatus[nt] = substr($0, 4, 1); tline[nt] = FNR
     tnum[nt] = ""
     if (match(t, /^[0-9]+(\.[0-9]+)+/)) { tnum[nt] = substr(t, RSTART, RLENGTH); sub(/^[0-9]+(\.[0-9]+)+[[:space:].):]*/, "", t) }
+    else if (match(t, /^[A-Z][A-Z0-9]*-[0-9]+/)) { tnum[nt] = substr(t, RSTART, RLENGTH); sub(/^[A-Z][A-Z0-9]*-[0-9]+[[:space:].):—–-]*/, "", t); if (!(tnum[nt] in ptk)) ptk[tnum[nt]] = cur }
     ttitle[nt] = t
     if (ph(t) || t ~ /^<[^>]*>/) { tph[nt] = 1; nph[cur]++ }
     ntask[cur]++
     if (tstatus[nt] == "x") tdone[cur]++
+    if (tstatus[nt] == "-") tdef[cur]++
     if ($0 ~ /(Основание|Basis)(\*\*)?[[:space:]]*:/) tosn[nt] = 1
     if ($0 ~ /(Проверка|Verification)(\*\*)?[[:space:]]*:/)  tprov[nt] = 1
     if (tnum[nt] != "") { if (tnum[nt] in known) dup[tnum[nt]] = 1; known[tnum[nt]] = nt }
@@ -61,14 +63,15 @@ F == "PLAN.md" {
 
 # ------------------------------------------------------------ TIMELINE.md
 F == "TIMELINE.md" {
-  if ($0 ~ /^\|[[:space:]]*[0-9]+(\.[0-9]+)*\./) {
+  if ($0 ~ /^\|[[:space:]]*[0-9]+([.-][0-9]+)*\./) {
     split($0, c, "|")
     idc = c[2]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", idc)
-    match(idc, /^[0-9]+(\.[0-9]+)*\./); id = substr(idc, 1, RLENGTH - 1)
+    match(idc, /^[0-9]+([.-][0-9]+)*\./); id = substr(idc, 1, RLENGTH - 1)
     stt = c[3]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", stt)
     tl[id] = stt; tln++; tlorder[tln] = id
   }
   if ($0 ~ /^\*\*(Обновлено|Updated):\*\*/) tlupd = firstdate($0)
+  if ($0 ~ /^\*\*(Текущее положение|Current position):\*\*/) tlpos = $0
   next
 }
 
@@ -150,10 +153,10 @@ END {
     if (st ~ /^(завершён|completed)$/ && !hasfile(id)) print "ОШИБКА: этап " id " помечен «завершён», но саммари stages/" id "-<имя>.md нет."
     if ((hclosed[id] || mclosed[id]) && st != "" && st !~ /^(завершён|отменён|completed|cancelled)$/)
       print "ПРЕДУПРЕЖДЕНИЕ: этап " id " закрыт в PLAN.md, а в TIMELINE.md — «" st "»."
-    if (st != "" && st !~ /^(не начат|в работе|завершён|заблокирован|отменён|not started|in progress|completed|blocked|cancelled)$/)
+    if (st != "" && st !~ /^(не начат|в работе|завершён|заблокирован|отменён|отложен|пауза|not started|in progress|completed|blocked|cancelled|deferred|paused)$/)
       print "ПРЕДУПРЕЖДЕНИЕ: этап " id ": статус «" st "» вне набора TIMELINE."
-    if (!isclosed && !istmpl && ntask[id] > 0 && tdone[id] == ntask[id])
-      print "ПРЕДУПРЕЖДЕНИЕ: этап " id ": все задачи [x] (" ntask[id] "), а этап не закрыт — выполни закрытие (references/stage-close.md), иначе PLAN.md растёт, а этап висит «в работе»."
+    if (!isclosed && !istmpl && ntask[id] > 0 && tdone[id] > 0 && (tdone[id] + tdef[id]) == ntask[id])
+      print "ПРЕДУПРЕЖДЕНИЕ: этап " id ": все задачи [x] (" (tdef[id] > 0 ? tdone[id] "/" ntask[id] : ntask[id]) "), а этап не закрыт — выполни закрытие (references/stage-close.md), иначе PLAN.md растёт, а этап висит «в работе»."
     if (st ~ /^(в работе|in progress)$/) { nwork++; wlist = wlist (wlist == "" ? "" : ", ") id }
   }
   if (nwork > 3)
@@ -170,11 +173,12 @@ END {
     st = (id in tl) ? tl[id] : ""
     strict = (st ~ /^(в работе|завершён|in progress|completed)$/)
     lbl = "задача «" short(ttitle[k], 6) "» (PLAN.md:" tline[k] ")"
-    if (tstatus[k] !~ /^( |~|x|!)$/) print "ПРЕДУПРЕЖДЕНИЕ: " lbl ": статус «" tstatus[k] "» вне набора [ ] [~] [x] [!]."
+    if (tstatus[k] !~ /^( |~|x|!|-)$/) print "ПРЕДУПРЕЖДЕНИЕ: " lbl ": статус «" tstatus[k] "» вне набора [ ] [~] [x] [!] [-]."
     if (tnum[k] == "") print "ОШИБКА: " lbl " без номера вида <этап>.<N> — по номеру её сверяют с WORKLOG."
     else if (tstatus[k] == "x" && !(tnum[k] in seen))
       print "ПРЕДУПРЕЖДЕНИЕ: задача " tnum[k] " закрыта [x], но её номер не встречается в WORKLOG.md — за галочкой не видно работы."
     # этап не в работе: одна строка на этап, а не на задачу — будущие этапы пишут крупными мазками
+    if (tstatus[k] == "-") continue
     if (!strict) { if (!tosn[k] && !sosn[id]) aosn[id]++; if (!tprov[k]) aprov[id]++ }
     else {
       if (!tosn[k] && !sosn[id]) say(1, lbl ": нет «Основание» — задача не привязана к документации или запросу.")
@@ -218,7 +222,7 @@ END {
     }
     if (wlines[w] > 22) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — " wlines[w] " строк при бюджете ~20."
     if (since == "" || wdate[w] < since) continue
-    if (wbytes[w] > 4000) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — " int(wbytes[w] / 1024 + 0.5) " КБ при бюджете ~4 КБ: в «Решения» только неочевидное из кода."
+    if (wbytes[w] > 4608) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — " int(wbytes[w] / 1024 + 0.5) " КБ при бюджете ~4 КБ: в «Решения» только неочевидное из кода."
     if (ENVIRON["NOGIT"] != "1" && (!wcommit[w] || !wsha[w])) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — нет SHA в «Коммит» (или «записывается с кодом» / «не коммитилось»)."
     for (j = 1; j <= hn[w]; j++) {
       n = hnum[w, j]; p = parent(n)
