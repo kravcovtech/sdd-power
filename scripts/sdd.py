@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sdd-power v5.0 — fast zero-dependency Python engine for tracking, briefs, validation, and maintenance.
+"""sdd-power v5.1 — fast zero-dependency Python engine for tracking, briefs, decisions, validation, and maintenance.
 
 Commands:
   setup [--name N] [--docs "f1 f2"] [--stack S] [--code local|remote] [--mode docs|tickets] [--lang ru|en] [--hooks] [--gitignore]
@@ -11,7 +11,9 @@ Commands:
   snapshot --docs "f1 f2 ..."
   stage <ID> <slug>
   archive-tasks <ID> [--force]
-  log --title "..." [--done-text "..."] [--commit "..."] [--verified "..."] [--decisions "..."] [--closed-plan "..."] [--kb "..."] [--done "1.1,1.2"] [--date "YYYY-MM-DD HH:MM"]
+  log [--title "..."] --done-text "..." [--commit "..."] [--verified "..."] [--decisions "..."] [--closed-plan "..."] [--kb "..."] [--done "1.1,1.2"] [--position "..."] [--next-step "..."] [--date "YYYY-MM-DD HH:MM"]
+  decide --topic "..." --decision "..." [--lock] [--supersedes "D-001"] [--source "..."] [--date "YYYY-MM-DD HH:MM"]
+  decisions [--all]
   close <ID> <slug> [--force] [--no-tag]
   compact [--keep 50] [--days 60] [--dry-run]
   promote --kind lesson|pattern --text "..." [--stack S]
@@ -32,11 +34,12 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
-SDD_VERSION = "5.0.0"
+SDD_VERSION = "5.1.0"
 
 ANCHOR_OPEN = "<!-- sdd-power -->"
 ANCHOR_CLOSE = "<!-- /sdd-power -->"
 TRACK_FILES = ("PLAN.md", "WORKLOG.md", "TIMELINE.md", "LESSONS.md")
+DECISION_ID_RE = re.compile(r"^D-\d+$")
 
 # Stage ID: digits with optional dots or YYYY-MM sprint IDs (e.g. 0.7, 12, 2026-12)
 STAGE_ID_RE = re.compile(r"^## (?:Этап|Stage) ([0-9]+(?:[.-][0-9]+)*)\.")
@@ -160,7 +163,8 @@ def sha256_file(path: Path) -> str:
 
 class SddContext:
     def __init__(self, script_path: Path, root_arg: str = "") -> None:
-        self.script_dir = script_path.resolve().parent
+        self.script_path = script_path.resolve()
+        self.script_dir = self.script_path.parent
         self.skill_dir = self.script_dir.parent
         self.assets_dir = self.skill_dir / "assets"
         self.root = self._resolve_root(root_arg)
@@ -170,6 +174,7 @@ class SddContext:
         self.timeline = self.sdd / "TIMELINE.md"
         self.lessons = self.sdd / "LESSONS.md"
         self.patterns = self.sdd / "PATTERNS.md"
+        self.decisions = self.sdd / "DECISIONS.md"
         self.stages = self.sdd / "stages"
         self.archive = self.sdd / "archive"
         self.config = self.sdd / "config.yml"
@@ -378,6 +383,7 @@ def parse_worklog_entries(text: str) -> list[dict]:
                 "lines": 0,
                 "bytes": 0,
                 "commit_line": "",
+                "decisions_line": "",
                 "has_commit": False,
                 "has_sha_or_tag": False,
                 "hnums": hnums,
@@ -389,6 +395,14 @@ def parse_worklog_entries(text: str) -> list[dict]:
             if line.strip() and not line.startswith("---"):
                 cur["lines"] += 1
                 cur["bytes"] += len(line.encode("utf-8")) + 1
+            if not cur["decisions_line"] and re.search(
+                r"\*\*(?:Решения и причины|Decisions and reasons|Решения|Decisions):\*\*", line
+            ):
+                cur["decisions_line"] = re.sub(
+                    r"^(?:-\s*)?\*\*(?:Решения и причины|Decisions and reasons|Решения|Decisions):\*\*\s*",
+                    "",
+                    line.strip(),
+                ).strip()
             if not cur["commit_line"] and ("Коммит" in line or "Commit" in line):
                 cur["commit_line"] = line
                 cur["has_commit"] = True
@@ -609,6 +623,111 @@ def link_header_to_stage(hdr: str, plan: dict) -> str:
     return ""
 
 
+def _split_md_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    return [c.replace(r"\|", "|").strip() for c in re.split(r"(?<!\\)\|", stripped)]
+
+
+def parse_decisions(text: str) -> list[dict]:
+    rows: list[dict] = []
+    hdr_seen = False
+    for idx, line in enumerate(text.splitlines(), 1):
+        if not line.lstrip().startswith("|"):
+            continue
+        if re.match(r"^\s*\|[-:| ]+\|?\s*$", line):
+            continue
+        cols = _split_md_row(line)
+        if not hdr_seen:
+            hdr_seen = True
+            if cols and cols[0].lower() in ("id", "#", "№"):
+                continue
+        if len(cols) < 5:
+            continue
+        did = cols[0].strip().strip("`")
+        ts = cols[1].strip()
+        topic = cols[2].strip()
+        decision = cols[3].strip()
+        status = cols[4].strip()
+        source = cols[5].strip() if len(cols) > 5 else ""
+        if did == "D-000" or ts.startswith("<") or decision.startswith("<"):
+            continue
+        if not DECISION_ID_RE.match(did):
+            continue
+        st_low = status.lower()
+        sup_m = re.search(r"superseded\s+by\s+(D-\d+)", status, re.I)
+        is_sup = bool(sup_m) or st_low.startswith(("superseded", "отменен", "отменён", "перекрыт"))
+        is_locked = (not is_sup) and ("locked" in st_low or "закреп" in st_low)
+        is_active = (not is_sup) and (is_locked or "active" in st_low or "действ" in st_low or not st_low)
+        rows.append(
+            {
+                "line": idx,
+                "id": did,
+                "ts": ts,
+                "topic": topic,
+                "decision": decision,
+                "status": status,
+                "source": source,
+                "is_locked": is_locked,
+                "is_active": is_active,
+                "is_superseded": is_sup,
+                "superseded_by": sup_m.group(1) if sup_m else "",
+            }
+        )
+    return rows
+
+
+def render_decisions_brief(ctx: SddContext, hook_mode: bool = False) -> str:
+    if not ctx.decisions.is_file():
+        return ""
+    rows = parse_decisions(read_text(ctx.decisions))
+    active = [r for r in rows if r["is_active"]]
+    if not active:
+        return ""
+    # Chronological desc (newest first), locked decisions prioritized when clipping
+    active_sorted = sorted(active, key=lambda r: (r["ts"], r["id"]), reverse=True)
+    has_locked = any(r["is_locked"] for r in active_sorted)
+    out = ["## Активные решения и инварианты (DECISIONS.md)"]
+    if has_locked:
+        out.append(
+            "LOCKED-решения утверждены владельцем: НЕ менять и НЕ откатывать в других сессиях/планах "
+            "без его явного подтверждения с цитированием D-NNN и `sdd.py decide --supersedes D-NNN`."
+        )
+    max_chars = 4200 if hook_mode else 12000
+    used = sum(len(l) + 1 for l in out)
+    shown = 0
+    # In hook mode, guarantee locked entries first, then newest active entries, preserving timestamp order among shown
+    selected: list[dict] = []
+    if hook_mode:
+        locked_rows = [r for r in active_sorted if r["is_locked"]]
+        other_rows = [r for r in active_sorted if not r["is_locked"]]
+        ordered_candidates = locked_rows + other_rows
+    else:
+        ordered_candidates = active_sorted
+    for r in ordered_candidates:
+        tag = "[LOCKED]" if r["is_locked"] else "[active]"
+        dec_txt = short_words(r["decision"], 38 if hook_mode else 70)
+        src_part = f" ({r['source']})" if r["source"] else ""
+        line = f"- {tag} **{r['id']}** ({r['ts']}) [{r['topic']}]: {dec_txt}{src_part}"
+        if used + len(line) + 1 > max_chars - 90 and selected:
+            continue
+        selected.append(r)
+        used += len(line) + 1
+    selected.sort(key=lambda r: (r["ts"], r["id"]), reverse=True)
+    for r in selected:
+        tag = "[LOCKED]" if r["is_locked"] else "[active]"
+        dec_txt = short_words(r["decision"], 38 if hook_mode else 70)
+        src_part = f" ({r['source']})" if r["source"] else ""
+        out.append(f"- {tag} **{r['id']}** ({r['ts']}) [{r['topic']}]: {dec_txt}{src_part}")
+        shown += 1
+    if shown < len(active_sorted):
+        out.append(f"…показано {shown} из {len(active_sorted)} активных решений — остальные в docs/sdd-power/DECISIONS.md.")
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------------------------
 # Core checks & commands
 # ---------------------------------------------------------------------------
@@ -674,12 +793,13 @@ def anchor_block(lang: str) -> str:
         return f"""{ANCHOR_OPEN}
 ## Development tracking (sdd-power)
 
-Project state lives in `docs/sdd-power/`: PLAN (what is there to do) · WORKLOG (what was done and why) ·
-TIMELINE (where we are) · LESSONS (mistakes we don't repeat) · PATTERNS (verified solutions) · stages/.
+Project state lives in `docs/sdd-power/`: PLAN (what is there to do) · DECISIONS (chronological active/locked decisions & invariants) ·
+WORKLOG (what was done and why) · TIMELINE (where we are) · LESSONS (mistakes we don't repeat) · PATTERNS (verified solutions) · stages/.
 At the start of a session activate the **sdd-power** skill and get the `sdd.py brief` digest
 (with the SessionStart hook installed it is already in context). Update the files in sync with the code.
 
-- The plan, the journal and the readiness criterion live on disk in `docs/sdd-power/` (never only in chat or session artifacts).
+- The plan, decision ledger, journal and readiness criterion live on disk in `docs/sdd-power/` (never only in chat or session artifacts).
+- Record owner-approved architectural/UX choices via `sdd.py decide --lock`; never override or roll back a `locked` decision without explicit owner confirmation and `--supersedes D-NNN`.
 - Use `sdd.py log` to prepend WORKLOG entries atomically and `sdd.py close <ID> <slug>` to finalize stages.
 - A detailed plan for a complex task goes as sub-items of its PLAN.md entry; longer than ~40 lines —
   `docs/sdd-power/plans/<number>.md`. Read only the section for the current task, not the whole file.
@@ -687,12 +807,13 @@ At the start of a session activate the **sdd-power** skill and get the `sdd.py b
     return f"""{ANCHOR_OPEN}
 ## Трекинг разработки (sdd-power)
 
-Состояние проекта — в `docs/sdd-power/`: PLAN (что предстоит) · WORKLOG (что и почему сделано) ·
-TIMELINE (где мы) · LESSONS (ошибки, которые не повторяем) · PATTERNS (проверенные решения) · stages/.
+Состояние проекта — в `docs/sdd-power/`: PLAN (что предстоит) · DECISIONS (хронология активных и закреплённых решений) ·
+WORKLOG (что и почему сделано) · TIMELINE (где мы) · LESSONS (ошибки, которые не повторяем) · PATTERNS (проверенные решения) · stages/.
 В начале сессии активируй скилл **sdd-power** и получи сводку `sdd.py brief`
 (если стоит хук SessionStart, она уже в контексте). Файлы обновляй синхронно с кодом.
 
-- План, журнал и критерий готовности — только в файлах `docs/sdd-power/` (не только в чате или артефактах сессии).
+- План, реестр решений, журнал и критерий готовности — только в файлах `docs/sdd-power/` (не только в чате или артефактах сессии).
+- Утверждённые владельцем архитектурные/UX-решения фиксируй через `sdd.py decide --lock`; не меняй и не откатывай `locked`-решение без явного подтверждения владельца и `--supersedes D-NNN`.
 - Записи WORKLOG добавляй атомарно через `sdd.py log`, этапы закрывай через `sdd.py close <ID> <slug>`.
 - Детальный план сложной задачи — подпунктами её пункта в PLAN.md; длиннее ~40 строк —
   `docs/sdd-power/plans/<номер>.md`. Читай только раздел текущей задачи, а не файл целиком.
@@ -762,6 +883,8 @@ def infra_report(ctx: SddContext) -> tuple[bool, list[str]]:
         lines.append(f"Инфраструктура: НЕПОЛНАЯ — нет: {' '.join(missing)} → sdd.py setup")
     if not ctx.patterns.is_file():
         lines.append("Нет PATTERNS.md (база проверенных решений) → sdd.py setup")
+    if not ctx.decisions.is_file():
+        lines.append("Нет DECISIONS.md (хронологический реестр решений и инвариантов) → sdd.py setup")
 
     has_anchor = False
     for af in ("AGENTS.md", "GEMINI.md", "CLAUDE.md"):
@@ -786,6 +909,23 @@ def infra_report(ctx: SddContext) -> tuple[bool, list[str]]:
     vendored_sh = ctx.root / ".claude" / "sdd-power" / "scripts" / "sdd.sh"
     if vendored_sh.is_file() and not vendored.is_file():
         lines.append("Вендорные скрипты в .claude/sdd-power/scripts/ устарели (до v5, нет sdd.py) → sdd.py setup --hooks")
+
+    # Warn if workspace-local .agents/ overrides global Antigravity sdd-power plugin
+    ag_plugin = Path.home() / ".gemini" / "config" / "plugins" / "sdd-power"
+    local_skill = ctx.root / ".agents" / "skills" / "sdd-power" / "SKILL.md"
+    if ag_plugin.is_dir() and local_skill.is_file():
+        lines.append(
+            "Конфликт скилла: .agents/skills/sdd-power/ перекрывает глобальный плагин sdd-power — "
+            "удали локальную копию, чтобы сессии не работали по устаревшей версии."
+        )
+    local_hooks = ctx.root / ".agents" / "hooks.json"
+    if (ag_plugin / "hooks.json").is_file() and local_hooks.is_file():
+        lh_txt = read_text(local_hooks)
+        if re.search(r'"sdd-power[^"]*"', lh_txt):
+            lines.append(
+                "Дубль хуков: .agents/hooks.json содержит sdd-power и запускает SessionStart/Stop повторно "
+                "поверх глобального плагина — удали секцию sdd-power из .agents/hooks.json."
+            )
 
     if (ctx.root / ".git").exists() and not ctx.is_git():
         lines.append("git: в проекте есть .git, но git не отвечает — проверки коммитов и SHA в этой сводке НЕ выполнены")
@@ -1290,6 +1430,41 @@ def run_validate(ctx: SddContext) -> tuple[int, int, list[str], list[str]]:
     if pbytes > 10240:
         msgs.append(f"ПРЕДУПРЕЖДЕНИЕ: PATTERNS.md — {int(pbytes / 1024 + 0.5)} КБ при бюджете 10 КБ.")
 
+    # DECISIONS.md checks (chronological order, unique IDs, valid supersedes links)
+    if ctx.decisions.is_file():
+        dec_rows = parse_decisions(read_text(ctx.decisions))
+        seen_dids: set[str] = set()
+        dup_dids: set[str] = set()
+        prev_dts = ""
+        dec_inv = 0
+        for dr in dec_rows:
+            if dr["id"] in seen_dids:
+                dup_dids.add(dr["id"])
+            seen_dids.add(dr["id"])
+            if is_date_prefix(dr["ts"]):
+                if prev_dts and dr["ts"] > prev_dts:
+                    dec_inv += 1
+                prev_dts = dr["ts"]
+        for dd in sorted(dup_dids):
+            msgs.append(f"ОШИБКА: DECISIONS.md — повторяющийся ID решения {dd}.")
+        for dr in dec_rows:
+            if dr["superseded_by"] and dr["superseded_by"] not in seen_dids:
+                msgs.append(
+                    f"ПРЕДУПРЕЖДЕНИЕ: DECISIONS.md:{dr['line']} ({dr['id']}) ссылается на `superseded by {dr['superseded_by']}`, "
+                    "но такого решения нет в файле."
+                )
+        if dec_inv > 0:
+            msgs.append(
+                f"ПРЕДУПРЕЖДЕНИЕ: в DECISIONS.md {dec_inv} раз(а) более новое решение стоит ниже более старого — "
+                "новые пишутся сверху; используй `sdd.py decide`."
+            )
+        active_dec_cnt = sum(1 for dr in dec_rows if dr["is_active"])
+        if active_dec_cnt > 40:
+            hints.append(
+                f"Подсказка: в DECISIONS.md активных решений {active_dec_cnt} (> 40) — "
+                "пометь устаревшие через `sdd.py decide --supersedes`."
+            )
+
     # Snapshot date mismatch check
     pm = re.search(r"(?:снимок от|snapshot of)\s+([^ ,;)\n]+)", plan_txt)
     pdate = pm.group(1).strip() if pm else ""
@@ -1335,12 +1510,19 @@ def render_next(ctx: SddContext, hook_mode: bool = False) -> str:
 
     last_ts = ""
     last_stage = ""
+    newest_any_ts = ""
+    stage_last_ts: dict[str, str] = {}
     for e in entries:
         if is_date_prefix(e["ts"]):
+            if e["ts"] > newest_any_ts:
+                newest_any_ts = e["ts"]
             s = link_header_to_stage(e["hdr"], plan)
-            if s and e["ts"] > last_ts:
-                last_ts = e["ts"]
-                last_stage = s
+            if s:
+                if e["ts"] > stage_last_ts.get(s, ""):
+                    stage_last_ts[s] = e["ts"]
+                if e["ts"] > last_ts:
+                    last_ts = e["ts"]
+                    last_stage = s
 
     def has_open(sid: str) -> bool:
         so = plan["stages"][sid]
@@ -1446,6 +1628,18 @@ def render_next(ctx: SddContext, hook_mode: bool = False) -> str:
         out.append("Также в работе: этапы " + ", ".join(other))
     if ready:
         out.append("Все задачи [x], а этап не закрыт: " + ", ".join(ready) + " → `sdd.py close`")
+    if newest_any_ts and chosen != last_stage:
+        ch_ts = stage_last_ts.get(chosen, "")
+        try:
+            d_new = dt.date.fromisoformat(newest_any_ts[:10])
+            d_ch = dt.date.fromisoformat(ch_ts[:10]) if ch_ts else dt.date(2000, 1, 1)
+            if (d_new - d_ch).days >= 7:
+                out.append(
+                    f"Примечание: этап {chosen} не обновлялся с {ch_ts[:10] or 'давнего времени'}, "
+                    f"а последние записи WORKLOG от {newest_any_ts[:10]} — уточни актуальный фокус перед работой."
+                )
+        except Exception:
+            pass
     return "\n".join(out)
 
 
@@ -1476,19 +1670,28 @@ def render_open_and_position(ctx: SddContext, hook_mode: bool = False) -> str:
         st = cols[-1] if cols else ""
         kind = ""
         if re.match(r"^(?:Открытые вопросы|Open questions)", sec) and not re.search(
-            r"решён|снят|закрыт|отвечен|не актуал|resolved|dropped|closed|answered|obsolete", st, re.I
+            r"реш[её]н[аоы]?|снят[аоы]?|закрыт[аоы]?|отвечен[аоы]?|не актуал|resolved|dropped|closed|answered|obsolete",
+            st,
+            re.I,
         ):
             kind = "Вопрос"
-        elif re.match(r"^(?:Расхождения|Documentation discrepancies)", sec) and not re.match(
-            r"^(?:исправлено|учтено|вне объёма|fixed|accounted|out of scope)", st, re.I
+        elif re.match(r"^(?:Расхождения|Documentation discrepancies)", sec) and not re.search(
+            r"(?:^|\*\*|\s)(?:исправлен[аоы]?|учтен[аоы]?|вне объёма|закрыт[аоы]?|снят[аоы]?|fixed|accounted|out of scope|closed|resolved)",
+            st,
+            re.I,
         ):
             kind = "Расхождение"
         elif re.match(r"^(?:Найдено попутно|Noticed along the way)", sec) and re.search(
             r"высок|high", line, re.I
-        ) and not re.search(r"сделано|исправлено|закрыт|в задаче|done|fixed|closed|in task", st, re.I):
+        ) and not (
+            (len(cols) >= 2 and cols[1].lstrip().startswith("~~"))
+            or re.search(r"сделан[аоы]?|исправлен[аоы]?|закрыт[аоы]?|снят[аоы]?|в задаче|done|fixed|closed|in task", st, re.I)
+        ):
             kind = "Попутно (высокий)"
         elif re.match(r"^(?:Наблюдения|Observations)", sec) and not re.search(
-            r"проверено|снято|закрыт|отменено|в задаче|checked|dropped|closed|cancelled|in task", st, re.I
+            r"проверен[аоы]?|снят[аоы]?|закрыт[аоы]?|отменен[аоы]?|отменён[аоы]?|в задаче|checked|dropped|closed|cancelled|in task",
+            st,
+            re.I,
         ):
             d = first_date(cols[3]) if len(cols) >= 4 else ""
             kind = "Наблюдение — СРОК НАСТУПИЛ" if (d and d <= today) else "Наблюдение"
@@ -1553,12 +1756,53 @@ def rules_only(path: Path) -> str:
     return "\n".join(out).strip()
 
 
-def clip_kb_block(text: str, limit: int) -> str:
+def clip_kb_block(text: str, limit: int, prefer_newest: bool = False) -> str:
     if len(text) <= limit:
         return text
     lines = text.splitlines()
     total_items = sum(1 for l in lines if l.startswith("- "))
-    out: list[str] = []
+    if prefer_newest and total_items > 0:
+        # Keep the top title header(s) + newest bullet items from the bottom (preserving section headers & order)
+        top_hdr: list[str] = []
+        idx = 0
+        while idx < len(lines) and not lines[idx].startswith("- ") and not (idx > 0 and lines[idx].startswith("## ")):
+            top_hdr.append(lines[idx])
+            idx += 1
+        # Parse remaining lines into (section_hdr, bullet_line) entries
+        cur_sec = ""
+        entries: list[tuple[str, str]] = []
+        for l in lines[idx:]:
+            if l.startswith("## ") or l.startswith("### "):
+                cur_sec = l
+            elif l.startswith("- "):
+                entries.append((cur_sec, l))
+        budget = limit - sum(len(l) + 1 for l in top_hdr) - 120
+        picked: list[tuple[str, str]] = []
+        used = 0
+        seen_secs: set[str] = set()
+        for sec, item in reversed(entries):
+            sec_cost = (len(sec) + 1) if (sec and sec not in seen_secs) else 0
+            cost = len(item) + 1 + sec_cost
+            if used + cost > budget and picked:
+                break
+            picked.append((sec, item))
+            used += cost
+            if sec:
+                seen_secs.add(sec)
+        picked.reverse()
+        out = list(top_hdr)
+        skipped_old = total_items - len(picked)
+        if skipped_old > 0:
+            out.append(f"…пропущено {skipped_old} более ранних из {total_items} записей (показаны новейшие — полная база в файле).")
+        last_sec = ""
+        for sec, item in picked:
+            if sec and sec != last_sec:
+                out.append(sec)
+                last_sec = sec
+            out.append(item)
+        return "\n".join(out)
+
+    out = []
     used = 0
     shown = 0
     for l in lines:
@@ -1611,12 +1855,12 @@ def cmd_init(ctx: SddContext, name: str = "", lang: str = "", gitignore: bool = 
     eff_lang = ctx.trk_lang(lang)
     ph_name = "<project name>" if eff_lang == "en" else "<название проекта>"
 
-    for f in (*TRACK_FILES, "PATTERNS.md"):
+    for f in (*TRACK_FILES, "PATTERNS.md", "DECISIONS.md"):
         dst = ctx.sdd / f
         if dst.is_file():
             print(f"  на месте: docs/sdd-power/{f}")
             continue
-        if f != "PATTERNS.md":
+        if f not in ("PATTERNS.md", "DECISIONS.md"):
             leg = find_legacy(ctx, f)
             if leg:
                 kind, src = leg
@@ -1804,18 +2048,30 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
             p1.append("Хуки не установлены: предложи пользователю `sdd.py setup --hooks`")
     part1 = "\n".join(p1).strip()
 
+    # Part 1.5: Active & locked architectural/UX decisions (NEVER dropped!)
+    part_dec = render_decisions_brief(ctx, hook_mode=hook_mode)
+
     # Part 2: Current stage & next task (capped in hook_mode!)
     part2 = "## Текущий этап\n" + render_next(ctx, hook_mode=hook_mode)
 
     # Part 3: Open items + TIMELINE position (NEVER dropped!)
     part3 = render_open_and_position(ctx, hook_mode=hook_mode)
 
-    # Part 4: Last 3 WORKLOG headers sorted by timestamp desc
+    # Part 4: Last 5 WORKLOG entries sorted by timestamp desc (with Decisions snippet)
     entries = parse_worklog_entries(read_text(ctx.worklog))
     dated = sorted([e for e in entries if is_date_prefix(e["ts"])], key=lambda x: x["ts"], reverse=True)
     if dated:
-        p4_body = "\n".join(e["hdr"] for e in dated[:3])
-    elif re.search(r"^## \[", read_text(ctx.worklog), re.M):
+        p4_lines: list[str] = []
+        dec_lim = 200 if hook_mode else 360
+        for e in dated[:5]:
+            p4_lines.append(e["hdr"])
+            if e.get("decisions_line"):
+                dl = e["decisions_line"]
+                if len(dl) > dec_lim:
+                    dl = dl[: dec_lim - 1] + "…"
+                p4_lines.append(f"  Решения: {dl}")
+        p4_body = "\n".join(p4_lines)
+    elif re.search(r"^## \[", re.sub(r"<!--[\s\S]*?-->", "", read_text(ctx.worklog)), re.M):
         p4_body = "НЕ ПРОЧИТАНО: заголовки записей есть, но не в формате «## [ГГГГ-ММ-ДД ЧЧ:ММ] — …» — журнал смотри в WORKLOG.md сам"
     else:
         p4_body = "записей пока нет"
@@ -1844,18 +2100,18 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
     # Part 7: Global libraries (_common + project stacks)
     part7 = render_libraries(ctx, stack_arg)
 
-    head = f"== sdd-power: сводка {ctx.root.name} ({now_str()})"
+    head = f"== sdd-power: сводка {ctx.root.name} ({now_str()})\nДвижок: python \"{ctx.script_path}\" <команда>"
 
     if not hook_mode:
-        blocks = [b for b in (head, part1, part2, part3, part4, part5, part6, part7) if b]
+        blocks = [b for b in (head, part1, part_dec, part2, part3, part4, part5, part6, part7) if b]
         full = "\n\n".join(blocks)
         print(full)
         print(f"\nbrief: {len(full)} символов. PLAN.md целиком читай при планировании, ре-синхронизации и закрытии этапа.")
         return
 
-    # Hook mode with FAIR PER-SECTION QUOTAS (Parts 1-4 ALWAYS included; 5-7 share remaining budget!)
+    # Hook mode with FAIR PER-SECTION QUOTAS (Parts 1, DECISIONS, 2-4 ALWAYS included; 5-7 share remaining budget!)
     cap = int(os.environ.get("SDD_HOOK_CAP", "9500"))
-    core_blocks = [b for b in (head, part1, part2, part3, part4) if b]
+    core_blocks = [b for b in (head, part1, part_dec, part2, part3, part4) if b]
     out = "\n\n".join(core_blocks)
     rem = max(0, cap - len(out) - 180)
 
@@ -1893,7 +2149,7 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
             if q >= len(txt):
                 out += "\n\n" + txt
             elif q >= 350:
-                out += "\n\n" + clip_kb_block(txt, q)
+                out += "\n\n" + clip_kb_block(txt, q, prefer_newest=(idx in (5, 6)))
             else:
                 skipped.append(lbl)
 
@@ -2040,7 +2296,15 @@ def cmd_archive_tasks(ctx: SddContext, stage_id: str, force: bool = False) -> bo
     return True
 
 
-def update_plan_and_timeline_dates(ctx: SddContext, date_val: str, ts_val: str, done_ids: list[str] | None = None) -> None:
+def update_plan_and_timeline_dates(
+    ctx: SddContext,
+    date_val: str,
+    ts_val: str,
+    done_ids: list[str] | None = None,
+    update_timeline: bool = False,
+    position: str = "",
+    next_step: str = "",
+) -> bool:
     if ctx.plan.is_file():
         ptxt = read_text(ctx.plan)
         lines = ptxt.splitlines()
@@ -2068,21 +2332,44 @@ def update_plan_and_timeline_dates(ctx: SddContext, date_val: str, ts_val: str, 
         if changed:
             write_text_atomic(ctx.plan, "\n".join(lines) + "\n")
 
-    if ctx.timeline.is_file():
+    tl_updated = False
+    if ctx.timeline.is_file() and (update_timeline or position or next_step):
         ttxt = read_text(ctx.timeline)
         lines = ttxt.splitlines()
         changed = False
+        eff_lang = ctx.trk_lang()
+        pos_key = "**Current position:**" if eff_lang == "en" else "**Текущее положение:**"
+        next_key = "**Next step:**" if eff_lang == "en" else "**Следующий шаг:**"
+        upd_key = "**Updated:**" if eff_lang == "en" else "**Обновлено:**"
+        saw_upd = False
+        saw_pos = False
+        saw_next = False
         for i, line in enumerate(lines):
-            if line.startswith("**Обновлено:**"):
-                lines[i] = f"**Обновлено:** {date_val}"
+            if line.startswith(("**Обновлено:**", "**Updated:**")):
+                lines[i] = f"{upd_key} {date_val}"
                 changed = True
-                break
-            if line.startswith("**Updated:**"):
-                lines[i] = f"**Updated:** {date_val}"
+                saw_upd = True
+            elif position and line.startswith(("**Текущее положение:**", "**Current position:**")):
+                lines[i] = f"{pos_key} {position}"
                 changed = True
-                break
+                saw_pos = True
+            elif next_step and line.startswith(("**Следующий шаг:**", "**Next step:**")):
+                lines[i] = f"{next_key} {next_step}"
+                changed = True
+                saw_next = True
+        if not saw_upd:
+            lines.append(f"{upd_key} {date_val}")
+            changed = True
+        if position and not saw_pos:
+            lines.append(f"{pos_key} {position}")
+            changed = True
+        if next_step and not saw_next:
+            lines.append(f"{next_key} {next_step}")
+            changed = True
         if changed:
             write_text_atomic(ctx.timeline, "\n".join(lines) + "\n")
+            tl_updated = True
+    return tl_updated
 
 
 def cmd_log(
@@ -2096,11 +2383,18 @@ def cmd_log(
     kb: str = "",
     done_ids: list[str] | None = None,
     date_override: str = "",
+    position: str = "",
+    next_step: str = "",
 ) -> None:
     if not ctx.worklog.is_file():
         die("Нет docs/sdd-power/WORKLOG.md — запусти sdd.py setup")
     if not title:
         die('нужен заголовок: sdd.py log --title "12.1 Что сделано" --done-text "..."')
+    if not done_text.strip():
+        die(
+            'нужно описание сделанного (--done-text "..." или --did "..."): '
+            "пустые записи-заглушки в WORKLOG запрещены."
+        )
     ts = date_override or now_str()
     d = ts[:10]
     eff_lang = ctx.trk_lang()
@@ -2118,7 +2412,7 @@ def cmd_log(
         entry_lines = [
             f"## [{ts}] — {title}",
             "",
-            f"- **Done:** {done_text or title}",
+            f"- **Done:** {done_text}",
             f"- **Commit:** {c_val}",
             f"- **Verified:** {verified or 'see output'}",
         ]
@@ -2130,7 +2424,7 @@ def cmd_log(
         entry_lines = [
             f"## [{ts}] — {title}",
             "",
-            f"- **Что сделано:** {done_text or title}",
+            f"- **Что сделано:** {done_text}",
             f"- **Коммит:** {c_val}",
             f"- **Проверено:** {verified or 'см. вывод проверки'}",
         ]
@@ -2143,7 +2437,7 @@ def cmd_log(
     old_txt = read_text(ctx.worklog)
     old_bytes = len(old_txt.encode("utf-8"))
 
-    # Insert right after first horizontal rule '---' (or right before first dated '## [' entry)
+    # Insert in descending timestamp order (no chronological inversions even with --date or concurrent sessions)
     lines = old_txt.splitlines()
     insert_idx: int | None = None
     in_com = False
@@ -2152,13 +2446,28 @@ def cmd_log(
             in_com = "-->" not in line
             continue
         if line.startswith("## [") and is_date_prefix(line[4:]):
-            insert_idx = idx
-            break
-    if insert_idx is None:
-        for idx, line in enumerate(lines):
-            if re.match(r"^---+$", line):
-                insert_idx = idx + 1
+            cur_ts = line[4:20].rstrip("]").strip()
+            if ts >= cur_ts:
+                insert_idx = idx
                 break
+    if insert_idx is None:
+        # Either no dated entries yet, or ts is older than every existing entry
+        first_dated: int | None = None
+        in_com = False
+        for idx, line in enumerate(lines):
+            if in_com or "<!--" in line:
+                in_com = "-->" not in line
+                continue
+            if line.startswith("## [") and is_date_prefix(line[4:]):
+                first_dated = idx
+                break
+        if first_dated is None:
+            for idx, line in enumerate(lines):
+                if re.match(r"^---+$", line):
+                    insert_idx = idx + 1
+                    break
+        else:
+            insert_idx = len(lines)
     if insert_idx is None:
         new_txt = old_txt.rstrip("\n") + "\n\n" + block
     else:
@@ -2173,9 +2482,144 @@ def cmd_log(
         die(f"Аварийная защита: новый WORKLOG.md ({new_bytes} Б) не больше старого ({old_bytes} Б) — запись отменена!")
 
     write_text_atomic(ctx.worklog, new_txt)
-    update_plan_and_timeline_dates(ctx, d, ts, done_ids=done_ids)
+    tl_upd = update_plan_and_timeline_dates(
+        ctx, d, ts, done_ids=done_ids, update_timeline=False, position=position, next_step=next_step
+    )
     done_note = f"; отмечены [x]: {', '.join(done_ids)}" if done_ids else ""
-    print(f"Запись добавлена сверху в docs/sdd-power/WORKLOG.md ({ts}){done_note}; даты в PLAN/TIMELINE обновлены.")
+    tl_note = " и TIMELINE.md" if tl_upd else " (TIMELINE.md не тронут — обнови «Текущее положение» или передай --position)"
+    print(f"Запись добавлена в docs/sdd-power/WORKLOG.md ({ts}){done_note}; PLAN.md обновлён{tl_note}.")
+
+
+def _escape_md_cell(s: str) -> str:
+    return s.replace("\r", " ").replace("\n", " ").replace("|", r"\|").strip()
+
+
+def cmd_decide(
+    ctx: SddContext,
+    topic: str,
+    decision: str,
+    lock: bool = False,
+    supersedes: list[str] | None = None,
+    source: str = "",
+    date_override: str = "",
+) -> None:
+    if not ctx.sdd.is_dir():
+        die("Нет docs/sdd-power/ — запусти sdd.py setup")
+    if not topic.strip():
+        die('нужна область решения: sdd.py decide --topic "Affiliate /go/" --decision "..." [--lock]')
+    if not decision.strip():
+        die('нужен текст решения: sdd.py decide --topic "..." --decision "..." [--lock]')
+
+    eff_lang = ctx.trk_lang()
+    if not ctx.decisions.is_file():
+        tpl = ctx.assets_dir / "DECISIONS.template.md"
+        nm = ctx.get_conf("project") or ctx.root.name
+        if tpl.is_file():
+            ph_name = "<project name>" if eff_lang == "en" else "<название проекта>"
+            write_text_atomic(ctx.decisions, read_text(tpl).replace(ph_name, nm))
+        else:
+            hdr = (
+                f"# DECISIONS — {nm}\n\n---\n\n"
+                "| ID | Date & Time | Area | Decision & Invariant | Status | Source |\n"
+                "|---|---|---|---|---|---|\n"
+                if eff_lang == "en"
+                else f"# DECISIONS — {nm}\n\n---\n\n"
+                "| ID | Дата и время | Область | Решение и инвариант | Статус | Источник |\n"
+                "|---|---|---|---|---|---|\n"
+            )
+            write_text_atomic(ctx.decisions, hdr)
+
+    old_txt = read_text(ctx.decisions)
+    existing = parse_decisions(old_txt)
+    max_num = 0
+    existing_ids: set[str] = set()
+    for r in existing:
+        existing_ids.add(r["id"])
+        try:
+            max_num = max(max_num, int(r["id"].split("-")[1]))
+        except Exception:
+            pass
+    new_id = f"D-{max_num + 1:03d}"
+
+    sup_list = [s.strip().upper() for s in (supersedes or []) if s.strip()]
+    missing_sup = [s for s in sup_list if s not in existing_ids]
+    if missing_sup:
+        die(f"Не найдены решения для --supersedes: {', '.join(missing_sup)} (проверь `sdd.py decisions --all`)")
+
+    ts = date_override or now_str()
+    status_val = "locked" if lock else "active"
+    src_val = source.strip() or ("owner" if lock and eff_lang == "en" else ("владелец" if lock else "session"))
+    new_row = (
+        f"| {new_id} | {_escape_md_cell(ts)} | {_escape_md_cell(topic)} | "
+        f"{_escape_md_cell(decision)} | {status_val} | {_escape_md_cell(src_val)} |"
+    )
+
+    lines = old_txt.splitlines()
+    # Update superseded rows in-place & drop template placeholder row D-000
+    cleaned: list[str] = []
+    for line in lines:
+        if line.lstrip().startswith("|"):
+            cols = _split_md_row(line)
+            if cols and cols[0].strip().strip("`") == "D-000":
+                continue
+            if cols and len(cols) >= 5 and cols[0].strip().strip("`") in sup_list:
+                cols[4] = f"superseded by {new_id}"
+                while len(cols) < 6:
+                    cols.append("")
+                line = "| " + " | ".join(_escape_md_cell(c) for c in cols[:6]) + " |"
+        cleaned.append(line)
+
+    # Find insertion spot inside table (descending by timestamp, right after separator row)
+    sep_idx: int | None = None
+    insert_idx: int | None = None
+    for i, line in enumerate(cleaned):
+        if sep_idx is None and re.match(r"^\s*\|[-:| ]+\|?\s*$", line):
+            sep_idx = i
+            continue
+        if sep_idx is not None:
+            if not line.lstrip().startswith("|"):
+                insert_idx = i
+                break
+            cols = _split_md_row(line)
+            row_ts = cols[1].strip() if len(cols) > 1 else ""
+            if not row_ts or ts >= row_ts:
+                insert_idx = i
+                break
+    if sep_idx is None:
+        cleaned.extend(
+            [
+                "",
+                "| ID | Дата и время | Область | Решение и инвариант | Статус | Источник |",
+                "|---|---|---|---|---|---|",
+                new_row,
+            ]
+        )
+    elif insert_idx is None:
+        cleaned.append(new_row)
+    else:
+        cleaned.insert(insert_idx, new_row)
+
+    write_text_atomic(ctx.decisions, "\n".join(cleaned).rstrip("\n") + "\n")
+    sup_note = f" (перекрыты: {', '.join(sup_list)})" if sup_list else ""
+    print(f"Решение {new_id} [{status_val}] записано в docs/sdd-power/DECISIONS.md ({ts}){sup_note}.")
+
+
+def cmd_decisions(ctx: SddContext, show_all: bool = False) -> None:
+    if not ctx.decisions.is_file():
+        print("Нет docs/sdd-power/DECISIONS.md — создай через `sdd.py setup` или `sdd.py decide`.")
+        return
+    rows = parse_decisions(read_text(ctx.decisions))
+    if not rows:
+        print("В docs/sdd-power/DECISIONS.md пока нет записей.")
+        return
+    filtered = rows if show_all else [r for r in rows if r["is_active"]]
+    filtered.sort(key=lambda r: (r["ts"], r["id"]), reverse=True)
+    hdr = "Все решения" if show_all else "Активные и закреплённые решения"
+    print(f"== {hdr} ({len(filtered)} из {len(rows)}): {ctx.decisions}")
+    for r in filtered:
+        tag = "[LOCKED]" if r["is_locked"] else (f"[{r['status']}]" if r["is_superseded"] else "[active]")
+        src = f" ({r['source']})" if r["source"] else ""
+        print(f"- {tag} {r['id']} ({r['ts']}) [{r['topic']}]: {r['decision']}{src}")
 
 
 def cmd_close(ctx: SddContext, stage_id: str, slug: str, force: bool = False, no_tag: bool = False) -> None:
@@ -2222,7 +2666,7 @@ def cmd_close(ctx: SddContext, stage_id: str, slug: str, force: bool = False, no
         write_text_atomic(ctx.timeline, "\n".join(lines) + "\n")
         print(f"TIMELINE.md обновлён: этап {stage_id} → `{done_word}`, саммари `stages/{sum_path.name}`.")
 
-    update_plan_and_timeline_dates(ctx, td, now_str())
+    update_plan_and_timeline_dates(ctx, td, now_str(), update_timeline=True)
     pruned = prune_backups(ctx, keep=5)
     if pruned:
         print(f"Очищено старых бэкапов в .bak/: {pruned} (оставлены последние 5).")
@@ -2324,19 +2768,26 @@ def cmd_compact(ctx: SddContext, keep: int = 50, days: int = 60, dry_run: bool =
             st = cols[-1] if cols else ""
             is_resolved = False
             if re.match(r"^(?:Открытые вопросы|Open questions)", sec) and re.search(
-                r"решён|снят|закрыт|отвечен|не актуал|resolved|dropped|closed|answered|obsolete", st, re.I
+                r"реш[её]н[аоы]?|снят[аоы]?|закрыт[аоы]?|отвечен[аоы]?|не актуал|resolved|dropped|closed|answered|obsolete",
+                st,
+                re.I,
             ):
                 is_resolved = True
-            elif re.match(r"^(?:Расхождения|Documentation discrepancies)", sec) and re.match(
-                r"^(?:исправлено|учтено|вне объёма|fixed|accounted|out of scope)", st, re.I
+            elif re.match(r"^(?:Расхождения|Documentation discrepancies)", sec) and re.search(
+                r"(?:^|\*\*|\s)(?:исправлен[аоы]?|учтен[аоы]?|вне объёма|закрыт[аоы]?|снят[аоы]?|fixed|accounted|out of scope|closed|resolved)",
+                st,
+                re.I,
             ):
                 is_resolved = True
-            elif re.match(r"^(?:Найдено попутно|Noticed along the way)", sec) and re.search(
-                r"сделано|исправлено|закрыт|в задаче|снят|done|fixed|closed|in task", st, re.I
+            elif re.match(r"^(?:Найдено попутно|Noticed along the way)", sec) and (
+                (len(cols) >= 2 and cols[1].lstrip().startswith("~~"))
+                or re.search(r"сделан[аоы]?|исправлен[аоы]?|закрыт[аоы]?|снят[аоы]?|в задаче|done|fixed|closed|in task", st, re.I)
             ):
                 is_resolved = True
             elif re.match(r"^(?:Наблюдения|Observations)", sec) and re.search(
-                r"проверено|снято|закрыт|отменено|в задаче|checked|dropped|closed|cancelled|in task", st, re.I
+                r"проверен[аоы]?|снят[аоы]?|закрыт[аоы]?|отменен[аоы]?|отменён[аоы]?|в задаче|checked|dropped|closed|cancelled|in task",
+                st,
+                re.I,
             ):
                 is_resolved = True
             if is_resolved:
@@ -2629,6 +3080,8 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
         "hook": False,
         "no_tag": False,
         "dry_run": False,
+        "lock": False,
+        "all": False,
         "keep": 50,
         "days": 60,
         "title": "",
@@ -2640,65 +3093,88 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
         "kb": "",
         "done": "",
         "date": "",
+        "position": "",
+        "next_step": "",
+        "topic": "",
+        "decision": "",
+        "supersedes": "",
+        "source": "",
     }
     pos: list[str] = []
+    val_flags = {
+        "--root": "root",
+        "--name": "name",
+        "--stack": "stack",
+        "--kind": "kind",
+        "--text": "text",
+        "--code": "code",
+        "--mode": "mode",
+        "--lang": "lang",
+        "--title": "title",
+        "--done-text": "done_text",
+        "--did": "done_text",
+        "--commit": "commit",
+        "--verified": "verified",
+        "--verify": "verified",
+        "--decisions": "decisions",
+        "--reason": "decisions",
+        "--closed-plan": "closed_plan",
+        "--kb": "kb",
+        "--done": "done",
+        "--tasks": "done",
+        "--date": "date",
+        "--position": "position",
+        "--next-step": "next_step",
+        "--topic": "topic",
+        "--area": "topic",
+        "--decision": "decision",
+        "--supersedes": "supersedes",
+        "--replaces": "supersedes",
+        "--source": "source",
+    }
+    bool_flags = {
+        "--gitignore": "gitignore",
+        "--hooks": "hooks",
+        "--force": "force",
+        "--strict": "strict",
+        "--hook": "hook",
+        "--no-tag": "no_tag",
+        "--dry-run": "dry_run",
+        "--lock": "lock",
+        "--locked": "lock",
+        "--all": "all",
+    }
     i = 1
     while i < len(argv):
         a = argv[i]
-        val_flags = {
-            "--root": "root",
-            "--name": "name",
-            "--stack": "stack",
-            "--kind": "kind",
-            "--text": "text",
-            "--code": "code",
-            "--mode": "mode",
-            "--lang": "lang",
-            "--title": "title",
-            "--done-text": "done_text",
-            "--commit": "commit",
-            "--verified": "verified",
-            "--decisions": "decisions",
-            "--closed-plan": "closed_plan",
-            "--kb": "kb",
-            "--done": "done",
-            "--date": "date",
-        }
-        if a in val_flags and i + 1 < len(argv):
+        if a in ("-h", "--help"):
+            return "help", opts, pos
+        if a in val_flags:
+            if i + 1 >= len(argv):
+                die(f"флаг {a} требует значение. Справка: sdd.py --help")
             opts[val_flags[a]] = argv[i + 1]
             i += 2
-        elif a == "--docs" and i + 1 < len(argv):
+        elif a == "--docs":
+            if i + 1 >= len(argv):
+                die("флаг --docs требует значение. Справка: sdd.py --help")
             opts["docs"].append(argv[i + 1])
             i += 2
-        elif a == "--keep" and i + 1 < len(argv):
+        elif a == "--keep":
+            if i + 1 >= len(argv):
+                die("флаг --keep требует число.")
             opts["keep"] = int(argv[i + 1])
             i += 2
-        elif a == "--days" and i + 1 < len(argv):
+        elif a == "--days":
+            if i + 1 >= len(argv):
+                die("флаг --days требует число.")
             opts["days"] = int(argv[i + 1])
             i += 2
-        elif a == "--gitignore":
-            opts["gitignore"] = True
+        elif a in bool_flags:
+            opts[bool_flags[a]] = True
             i += 1
-        elif a == "--hooks":
-            opts["hooks"] = True
-            i += 1
-        elif a == "--force":
-            opts["force"] = True
-            i += 1
-        elif a == "--strict":
-            opts["strict"] = True
-            i += 1
-        elif a == "--hook":
-            opts["hook"] = True
-            i += 1
-        elif a == "--no-tag":
-            opts["no_tag"] = True
-            i += 1
-        elif a == "--dry-run":
-            opts["dry_run"] = True
-            i += 1
-        elif a in ("-h", "--help"):
-            return "help", opts, pos
+        elif a.startswith("-") and a != "-":
+            valid = sorted(set(val_flags.keys()) | set(bool_flags.keys()) | {"--docs", "--keep", "--days"})
+            die(f"неизвестный флаг: {a}\nДопустимые флаги: {' '.join(valid)}\nСправка: sdd.py --help")
         else:
             pos.append(a)
             i += 1
@@ -2743,18 +3219,37 @@ def main(argv: list[str] | None = None) -> None:
         cmd_archive_tasks(ctx, pos[0] if pos else "", force=opts["force"])
     elif cmd == "log":
         done_list = [x.strip() for x in opts["done"].split(",") if x.strip()] if opts["done"] else None
+        eff_title = opts["title"] or (pos[0] if pos else "")
+        eff_decisions = opts["decisions"] or opts["decision"]
         cmd_log(
             ctx,
-            title=opts["title"],
+            title=eff_title,
             done_text=opts["done_text"],
             commit=opts["commit"],
             verified=opts["verified"],
-            decisions=opts["decisions"],
+            decisions=eff_decisions,
             closed_plan=opts["closed_plan"],
             kb=opts["kb"],
             done_ids=done_list,
             date_override=opts["date"],
+            position=opts["position"],
+            next_step=opts["next_step"],
         )
+    elif cmd == "decide":
+        sup_list = [x.strip() for x in opts["supersedes"].split(",") if x.strip()] if opts["supersedes"] else None
+        eff_decision = opts["decision"] or opts["decisions"] or opts["text"] or (pos[1] if len(pos) > 1 else "")
+        eff_topic = opts["topic"] or opts["title"] or (pos[0] if pos else "")
+        cmd_decide(
+            ctx,
+            topic=eff_topic,
+            decision=eff_decision,
+            lock=opts["lock"],
+            supersedes=sup_list,
+            source=opts["source"],
+            date_override=opts["date"],
+        )
+    elif cmd == "decisions":
+        cmd_decisions(ctx, show_all=opts["all"])
     elif cmd == "close":
         cmd_close(
             ctx,

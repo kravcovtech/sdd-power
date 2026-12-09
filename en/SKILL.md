@@ -36,10 +36,11 @@ It deploys `docs/sdd-power/`, places an anchor in CLAUDE.md (and AGENTS.md), det
 
 | Command | When |
 |---|---|
-| `brief` | at the start of every session and after `/compact`: tracking problems, documentation drift, commits that bypassed the tracking, the current stage and the next task, what's open in the plan, LESSONS, PATTERNS, `_common` + stack libraries (per-section budgets prevent truncation) |
-| `validate` | the full list of findings (including `stage/<ID>` git tags, mega-rule & TIMELINE length checks); after manual edits and before closing a stage |
-| `next` | the current stage, its DoD, the next task (skips deferred `[-]` tasks/stages) |
-| `log --title "..." --done-text "..." [--done 1.1] [--commit with-code\|<sha>]` | atomic UTF-8 LF prepend to `WORKLOG.md` + auto-updates `PLAN`/`TIMELINE` dates and `[x]` checkboxes (`scripts/sdd.py`) |
+| `brief` | at the start of every session and after `/compact`: engine path, tracking checks, active & `locked` `DECISIONS.md`, documentation drift, commits that bypassed tracking, current stage & next task, open plan items, last 5 `WORKLOG` entries with decisions, newest `LESSONS`, `PATTERNS`, `_common` + stack libraries |
+| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001]` | chronological decision & invariant ledger in `DECISIONS.md` (assigns `D-NNN` + timestamp, marks replaced rows `superseded by D-NNN`); view with `decisions [--all]` |
+| `validate` | the full list of findings (including `DECISIONS.md`, `stage/<ID>` git tags, mega-rule & TIMELINE length checks, duplicate `.agents/` overrides); after manual edits and before closing a stage |
+| `next` | the current stage, its DoD, the next task (skips deferred `[-]` tasks/stages, flags stale stage focus) |
+| `log --title "..." --done-text "..." [--decisions "..."] [--done 1.1] [--position "..."] [--commit with-code\|<sha>]` | atomic chronological UTF-8 LF insert into `WORKLOG.md` (rejects unknown flags & empty stubs) + updates `PLAN.md` dates/`[x]` (and `TIMELINE.md` when `--position` is given) |
 | `close <ID> <slug>` | unified stage-close pipeline: `stage` → `archive-tasks` → `git tag stage/<ID>` → `TIMELINE` → prune `.bak/` → `validate` (`scripts/sdd.py`) |
 | `compact [--keep 50] [--days 60]` | rotates old `WORKLOG.md` entries to `archive/WORKLOG-YYYY.md` and resolved `PLAN.md` table rows to `archive/PLAN-closed.md` (`scripts/sdd.py`) |
 | `snapshot --docs "…"` | record a documentation snapshot (after a re-sync — record it again) |
@@ -107,6 +108,7 @@ A confirmed discrepancy is a candidate for LESSONS.md and must reach the documen
 | File | Answers the question | Nature |
 |---|---|---|
 | **PLAN.md** | What is there to do? | Living document, rewritten |
+| **DECISIONS.md** | What was decided, when, and what must not be reverted? | Append-only chronological ledger (`sdd.py decide`: `locked` / `active` / `superseded by D-NNN`), always in `brief` |
 | **WORKLOG.md** | What was done, and why? | Append-only, newest on top |
 | **TIMELINE.md** | Where are we overall? | Table of stages |
 | **LESSONS.md** | Which mistakes don't we repeat? | Curated, ≤ 20 rules / 20 KB |

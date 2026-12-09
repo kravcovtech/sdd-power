@@ -18,6 +18,22 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _sdd_state as st  # noqa: E402
+
+
+def _save_end_of_turn_state(payload: dict, troot: Path | None) -> None:
+    if not troot:
+        return
+    sf = st.state_file_path(payload)
+    if not sf:
+        return
+    prev = st.load_state(sf) or {}
+    snap = st.capture_snapshot(troot)
+    snap["last_steps"] = prev.get("last_steps", 0)
+    snap["post_compact_pending"] = bool(prev.get("post_compact_pending", False))
+    st.save_state(sf, snap)
+
 
 def run_git(root: Path, *args: str) -> str | None:
     try:
@@ -129,15 +145,6 @@ def main() -> None:
         print("{}")
         return
 
-    # Only check on normal completion, and never loop on continuation.
-    if payload.get("continuationActive"):
-        print("{}")
-        return
-    term = payload.get("terminationReason", "")
-    if term and term != "NO_TOOL_CALL":
-        print("{}")
-        return
-
     ws = resolve_workspace(payload)
     if not ws:
         print("{}")
@@ -145,11 +152,26 @@ def main() -> None:
 
     top = run_git(ws, "rev-parse", "--show-toplevel")
     if not top:
+        troot_nogit = st.find_tracking_root(ws)
+        if troot_nogit and not is_archived(troot_nogit):
+            _save_end_of_turn_state(payload, troot_nogit)
         print("{}")
         return
     git_root = Path(top.strip()).resolve()
     troot = find_tracking_root(ws, git_root)
     if not troot or is_archived(troot):
+        print("{}")
+        return
+
+    # Always record end-of-turn snapshot so THIS session's edits won't look like external drift on next turn
+    _save_end_of_turn_state(payload, troot)
+
+    # Only check commit guard on normal completion, and never loop on continuation.
+    if payload.get("continuationActive"):
+        print("{}")
+        return
+    term = payload.get("terminationReason", "")
+    if term and term != "NO_TOOL_CALL":
         print("{}")
         return
 

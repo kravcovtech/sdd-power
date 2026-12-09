@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SDD_PY = REPO / "scripts" / "sdd.py"
 SESSION_HOOK = REPO / "antigravity" / "hooks" / "session_start.py"
+PRE_INV_HOOK = REPO / "antigravity" / "hooks" / "pre_invocation.py"
 COMMIT_HOOK = REPO / "antigravity" / "hooks" / "commit_guard.py"
 
 
@@ -210,12 +212,13 @@ class TestSddV5(unittest.TestCase):
             encoding="utf-8",
         )
         # 4200-byte entry MUST NOT warn "4 КБ при бюджете ~4 КБ"; 5200-byte entry MUST warn "5 КБ"
+        td = dt.date.today().isoformat()
         body_4200 = "a" * 4100
         body_5200 = "b" * 5100
         (p / "docs/sdd-power/WORKLOG.md").write_text(
             "# WORKLOG — Fix\n\n---\n\n"
-            f"## [2026-12-08 12:00] — DP-039 аудит\n- **Что сделано:** {body_4200}\n- **Коммит:** записывается с кодом\n\n"
-            f"## [2026-12-08 11:00] — DP-039 черновик\n- **Что сделано:** {body_5200}\n- **Коммит:** записывается с кодом\n",
+            f"## [{td} 12:00] — DP-039 аудит\n- **Что сделано:** {body_4200}\n- **Коммит:** записывается с кодом\n\n"
+            f"## [{td} 11:00] — DP-039 черновик\n- **Что сделано:** {body_5200}\n- **Коммит:** записывается с кодом\n",
             encoding="utf-8",
         )
         # Mega-rule (>650 chars) + broken rule (<15 chars / unclosed backtick)
@@ -312,7 +315,283 @@ class TestSddV5(unittest.TestCase):
         data = json.loads(r3.stdout)
         msg = data["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("== sdd-power: сводка p5", msg)
+        self.assertIn("Движок:", msg)
         self.assertNotIn("сводка НЕ построена", msg)
+
+    def test_06_decisions_ledger_supersedes_and_brief_priority(self) -> None:
+        p = self.make_git_proj("p6")
+        r = self.sdd("setup", "--root", str(p), "--name", "DecProj", "--docs", "SPEC.md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((p / "docs/sdd-power/DECISIONS.md").is_file())
+
+        r1 = self.sdd(
+            "decide",
+            "--root", str(p),
+            "--topic", "Affiliate /go/",
+            "--decision", "Вариант A: 0 прямых /go/ на первых страницах, только HTMX-модалка -> POST /go/ -> /redirect/",
+            "--lock",
+            "--source", "Этап 11",
+            "--date", "2026-12-09 15:53",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("D-001 [locked]", r1.stdout)
+
+        r2 = self.sdd(
+            "decide",
+            "--root", str(p),
+            "--topic", "Affiliate /go/",
+            "--decision", "Вариант A + benchmark UTM: все внешние переходы строго через POST /go/ -> /redirect/ (DELAY=500ms)",
+            "--lock",
+            "--supersedes", "D-001",
+            "--source", "Этап 12",
+            "--date", "2026-12-09 16:00",
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("D-002 [locked]", r2.stdout)
+        self.assertIn("перекрыты: D-001", r2.stdout)
+
+        # Broken supersede target MUST fail
+        r_bad = self.sdd("decide", "--root", str(p), "--topic", "X", "--decision", "Y", "--supersedes", "D-999")
+        self.assertEqual(r_bad.returncode, 2)
+
+        # Active listing hides D-001; --all shows both
+        rd_act = self.sdd("decisions", "--root", str(p))
+        self.assertIn("D-002", rd_act.stdout)
+        self.assertNotIn("D-001", rd_act.stdout)
+        rd_all = self.sdd("decisions", "--all", "--root", str(p))
+        self.assertIn("D-002", rd_all.stdout)
+        self.assertIn("D-001", rd_all.stdout)
+        self.assertIn("superseded by D-002", rd_all.stdout)
+
+        # Even with bloated LESSONS and strict hook cap, DECISIONS.md LOCKED invariant MUST appear in brief!
+        lessons_body = "\n".join(
+            f"- **Правило:** Правило номер {i}: " + ("длинный текст правила " * 18) + "\n  **Причина:** WORKLOG 2026-12-09"
+            for i in range(1, 19)
+        )
+        (p / "docs/sdd-power/LESSONS.md").write_text(f"# LESSONS — DecProj\n\n---\n\n## Общее\n{lessons_body}\n", encoding="utf-8")
+        rb = self.sdd("brief", "--hook", "--root", str(p), env_extra={"SDD_HOOK_CAP": "9500"})
+        self.assertEqual(rb.returncode, 0, rb.stderr)
+        self.assertIn("Активные решения и инварианты (DECISIONS.md)", rb.stdout)
+        self.assertIn("[LOCKED] **D-002**", rb.stdout)
+        self.assertNotIn("D-001", rb.stdout)
+        # Newest LESSONS rule (#18) MUST be kept instead of dropped!
+        self.assertIn("Правило номер 18:", rb.stdout)
+
+        # Validate catches duplicate D-ID
+        dec_txt = (p / "docs/sdd-power/DECISIONS.md").read_text(encoding="utf-8")
+        (p / "docs/sdd-power/DECISIONS.md").write_text(
+            dec_txt + "| D-002 | 2026-12-09 16:05 | Dup | Duplicate | active | test |\n",
+            encoding="utf-8",
+        )
+        rv = self.sdd("validate", "--root", str(p))
+        self.assertIn("повторяющийся ID решения D-002", rv.stdout)
+
+    def test_07_strict_parse_args_no_stubs_timeline_honesty_and_filters(self) -> None:
+        p = self.make_git_proj("p7")
+        self.sdd("setup", "--root", str(p), "--name", "Strict")
+        (p / "docs/sdd-power/PLAN.md").write_text(
+            "# PLAN — Strict\n\nПоследнее обновление: 2026-12-01\n\n"
+            "## Этап 1. Ядро\n**DoD этапа:** тесты.\n\n"
+            "- [ ] **1.1 Первая**\n  - Основание: SPEC\n  - Проверка: pytest\n"
+            "- [ ] **1.2 Вторая**\n  - Основание: SPEC\n  - Проверка: pytest\n\n"
+            "## Открытые вопросы\n\n"
+            "| # | Вопрос | Блокирует | Статус |\n|---|---|---|---|\n"
+            "| 1 | Вопрос закрыт с буквой е | 1.1 | **решено 2026-11-01:** вариант A |\n"
+            "| 2 | Реально открытый | 1.2 | ожидает ответа |\n\n"
+            "## Найдено попутно\n\n"
+            "| # | Что замечено | Где | Приоритет |\n|---|---|---|---|\n"
+            "| 1 | ~~Зачёркнутая старая находка~~ | `a.py` | высокий |\n"
+            "| 2 | Актуальная проблема | `b.py` | высокий |\n",
+            encoding="utf-8",
+        )
+        (p / "docs/sdd-power/TIMELINE.md").write_text(
+            "| Этап | Статус | Начат | Завершён | Саммари | Комментарий |\n"
+            "|---|---|---|---|---|---|\n"
+            "| 1. Ядро | в работе | 2026-12-01 | — | — | |\n\n"
+            "**Обновлено:** 2026-12-01\n"
+            "**Текущее положение:** старое положение\n"
+            "**Следующий шаг:** 1.1\n",
+            encoding="utf-8",
+        )
+
+        # 1. Unknown CLI flag MUST fail with exit 2 (never silently swallowed!)
+        r_unk = self.sdd("log", "--root", str(p), "--title", "1.1 X", "--bogus", "val")
+        self.assertEqual(r_unk.returncode, 2)
+        self.assertIn("неизвестный флаг: --bogus", r_unk.stderr)
+
+        # 2. Missing --done-text MUST fail (no stub WORKLOG entries!)
+        r_stub = self.sdd("log", "--root", str(p), "--title", "1.1 X")
+        self.assertEqual(r_stub.returncode, 2)
+        self.assertIn("пустые записи-заглушки", r_stub.stderr)
+
+        # 3. Positional title + aliases (--did, --tasks, --reason) work AND do NOT fake TIMELINE date!
+        r_ok = self.sdd(
+            "log",
+            "1.1 Первая задача",
+            "--root", str(p),
+            "--did", "Реализован модуль А.",
+            "--tasks", "1.1",
+            "--reason", "Выбрали стриминг вместо буферизации.",
+            "--date", "2026-12-09 15:00",
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertIn("**Обновлено:** 2026-12-01", (p / "docs/sdd-power/TIMELINE.md").read_text(encoding="utf-8"))
+        self.assertIn("- [x] **1.1 Первая**", (p / "docs/sdd-power/PLAN.md").read_text(encoding="utf-8"))
+
+        # 4. Earlier --date inserts chronologically BELOW 15:00 (0 inversions!)
+        r_old = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "1.1 Подготовка",
+            "--done-text", "Сделан каркас.",
+            "--date", "2026-12-09 10:00",
+        )
+        self.assertEqual(r_old.returncode, 0, r_old.stderr)
+        wl = (p / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8")
+        self.assertLess(wl.index("15:00"), wl.index("10:00"))
+
+        # 5. --position updates TIMELINE honestly
+        r_pos = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "1.2 Вторая задача",
+            "--done-text", "Сделана 1.2.",
+            "--done", "1.2",
+            "--position", "Этап 1 готов к закрытию",
+            "--date", "2026-12-09 16:00",
+        )
+        self.assertEqual(r_pos.returncode, 0, r_pos.stderr)
+        tl_txt = (p / "docs/sdd-power/TIMELINE.md").read_text(encoding="utf-8")
+        self.assertIn("**Обновлено:** 2026-12-09", tl_txt)
+        self.assertIn("**Текущее положение:** Этап 1 готов к закрытию", tl_txt)
+
+        # 6. Brief filters out 'решено' and '~~struck~~' AND includes Decisions snippet in WORKLOG
+        rb = self.sdd("brief", "--hook", "--root", str(p))
+        self.assertNotIn("Вопрос закрыт с буквой е", rb.stdout)
+        self.assertIn("Реально открытый", rb.stdout)
+        self.assertNotIn("Зачёркнутая старая находка", rb.stdout)
+        self.assertIn("Актуальная проблема", rb.stdout)
+        self.assertIn("Решения: Выбрали стриминг вместо буферизации.", rb.stdout)
+
+    def test_08_pre_invocation_parallel_session_drift_and_compact_recovery(self) -> None:
+        p = self.make_git_proj("p8")
+        self.sdd("setup", "--root", str(p), "--name", "SyncProj", "--docs", "SPEC.md")
+
+        # Stage mini plugin dir
+        plug = self.tmp / "plug_v51"
+        (plug / "skills/sdd-power/scripts").mkdir(parents=True)
+        shutil.copy2(SDD_PY, plug / "skills/sdd-power/scripts/sdd.py")
+        shutil.copytree(REPO / "assets", plug / "skills/sdd-power/assets")
+        env = self.env.copy()
+        env["PLUGIN_ROOT"] = str(plug)
+
+        art_dir = self.tmp / "artifacts_convA"
+        base_payload = {
+            "conversationId": "conv-A",
+            "cwd": str(p),
+            "artifactDirectoryPath": str(art_dir),
+        }
+
+        # 1. SessionStart establishes baseline
+        r_start = run_cmd([sys.executable, str(SESSION_HOOK)], env=env, stdin=json.dumps(base_payload))
+        self.assertEqual(r_start.returncode, 0, r_start.stderr)
+        start_msg = json.loads(r_start.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("== sdd-power: сводка p8", start_msg)
+        self.assertIn("записей пока нет", start_msg)
+
+        # 2. First user turn PreInvocation(0) immediately after SessionStart -> zero noise ({})
+        r_p0 = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "Начинай"}),
+        )
+        self.assertEqual(r_p0.stdout.strip(), "{}")
+
+        # 3. Intermediate tool round PreInvocation(1) -> zero noise ({})
+        r_p1 = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "invocationNum": 1, "initialNumSteps": 5, "lastUserInput": "Начинай"}),
+        )
+        self.assertEqual(r_p1.stdout.strip(), "{}")
+
+        # 4. Simulate PARALLEL SESSION B: records locked decision, logs WORKLOG, commits code!
+        self.sdd(
+            "decide",
+            "--root", str(p),
+            "--topic", "Redirects",
+            "--decision", "Variant A locked by owner",
+            "--lock",
+            "--source", "conv-B",
+        )
+        self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "Stage 11 Variant A",
+            "--done-text", "Implemented Variant A.",
+            "--commit", "with-code",
+        )
+        (p / "variant_a.py").write_text("MODE = 'A'\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "-A"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "feat: Stage 11 Variant A"])
+
+        # 5. Next turn in conv-A: PreInvocation(0) MUST catch external drift!
+        r_drift = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "invocationNum": 0, "initialNumSteps": 10, "lastUserInput": "Продолжай план"}),
+        )
+        self.assertEqual(r_drift.returncode, 0, r_drift.stderr)
+        drift_data = json.loads(r_drift.stdout)
+        drift_msg = drift_data["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("ВНЕШНЕЕ ОБНОВЛЕНИЕ ПРОЕКТА", drift_msg)
+        self.assertIn("feat: Stage 11 Variant A", drift_msg)
+        self.assertIn("[LOCKED] **D-001**", drift_msg)
+        self.assertIn("Stage 11 Variant A", drift_msg)
+
+        # 6. conv-A makes its OWN commit + Stop hook saves end-of-turn state -> next turn MUST NOT false-trigger!
+        self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "Own work in conv-A",
+            "--done-text", "Updated docs.",
+            "--commit", "with-code",
+        )
+        (p / "own.py").write_text("x = 2\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "-A"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "feat: own work"])
+        r_stop = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertEqual(r_stop.stdout.strip(), "{}")
+
+        r_after_own = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "invocationNum": 0, "initialNumSteps": 20, "lastUserInput": "Дальше"}),
+        )
+        self.assertEqual(r_after_own.stdout.strip(), "{}")
+
+        # 7. Simulate /compact -> next turn MUST auto-reinject fresh brief with D-001!
+        r_cmp = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "invocationNum": 0, "initialNumSteps": 22, "lastUserInput": "/compact"}),
+        )
+        self.assertEqual(r_cmp.stdout.strip(), "{}")
+
+        r_after_cmp = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_payload, "invocationNum": 0, "initialNumSteps": 3, "lastUserInput": "Приступай"}),
+        )
+        self.assertEqual(r_after_cmp.returncode, 0, r_after_cmp.stderr)
+        cmp_data = json.loads(r_after_cmp.stdout)
+        cmp_msg = cmp_data["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("автоматически восстановлена после /compact", cmp_msg)
+        self.assertIn("[LOCKED] **D-001**", cmp_msg)
 
 
 if __name__ == "__main__":

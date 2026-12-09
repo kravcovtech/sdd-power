@@ -8,6 +8,15 @@
       }
     ]
   },
+  "sdd-power-sync": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python hooks/pre_invocation.py",
+        "timeout": 15
+      }
+    ]
+  },
   "sdd-power-commit-guard": {
     "Stop": [
       {
