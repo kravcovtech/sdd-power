@@ -1,5 +1,38 @@
 # sdd-power — журнал версий
 
+## v5.4 — Модульное ядро `sdd_core`, исправления по итогам независимого аудита, двуязычные хуки и Windows CI
+
+Комплексное оздоровление архитектуры и исправление 15+ воспроизведённых дефектов в `sdd.py`, `hooks_core/` и документации.
+
+### Архитектура и надёжность
+- **Выделено общее ядро `scripts/sdd_core/` (`common.py`, `parsers.py`, `hooks_cli.py`)** — единый источник истины для `sdd.py` и `hooks_core/` (убрано ~800 строк дублирования, устранён дрейф парсеров `config.yml`, `WORKLOG.md`, `DECISIONS.md` и атомарной записи).
+- **Кириллические подпроекты (`-c core.quotepath=false`)** — все вызовы `git` в `sdd_core`, `hooks_core` и `commit-guard.sh` передают `-c core.quotepath=false`, устраняя сбой `commit_guard` и ложные срабатывания `commits_report` на не-ASCII путях.
+- **Строгий `local-only` в `commit_guard` и `commits_report`** — записи `WORKLOG`, уже привязанные к конкретному SHA предыдущего коммита, больше не «проштамповывают» последующие незалогированные коммиты; в `commits_report` непривязанные записи расходуются 1:1 по окну коммита.
+- **Пропуск merge-коммитов в `commit_guard` и `commit-guard.sh`** — приведён в паритет с `commits_report --no-merges`, устранена ложная блокировка чистых `git merge --no-ff`.
+- **Безопасная параллельная запись (`write_text_atomic`)** — временный файл включает `PID + UUID`, исключая гонку `.tmp` между параллельными сессиями.
+- **Единый парсер/писатель `config.yml`** — корректно снимает кавычки и инлайн-комментарии `#`, а при `set_conf` очищает дочерние строки `- item` старых многострочных YAML-списков.
+- **Быстрый `setup` на крупных проектах** — `docs_candidates` и `_detect_live_code_stats` переведены с `rglob("*")` на `os.walk` с прунингом `node_modules/`, `.venv/`, `.git/`, `dist/`, `build/`.
+
+### CLI, парсеры и кроссплатформенность
+- **`setup --lang en` из любой глобальной установки** — `template_path()` и `sync_install.py` подхватывают английские шаблоны (`assets/en/` / `en/assets/`), больше не оставляя русские шаблоны с `<название проекта>`.
+- **`close --commit`** — развязан от `--no-tag`, работает в `team-github`, вложенных подпроектах и при `--no-tag`; `TIMELINE.md` и `PLAN.md` таблицы разбираются через `_split_md_row` (с поддержкой `\|`).
+- **`promote`** — поддерживает RU и EN заголовки разделов, дописывает отсутствующий раздел вместо тихой потери записи и санитизирует `--stack`.
+- **Строгий разбор `**Коммит:**` / `**Commit:**`** — упоминание слова `Commit`/`Коммит` внутри описания задачи больше не перехватывает поле коммита и не даёт ложных предупреждений валидатора; парсеры `WORKLOG` и `DECISIONS` игнорируют code fences (` ``` `).
+- **`parse_plan`** — закрытый заголовок матчится строго в конце строки (названия вида `closed-source API` не считаются закрытыми), а дубли `## Этап N.` ловятся валидатором как `ОШИБКА:`.
+- **`log --tasks`** автоматически заполняет поле `Закрыто в PLAN.md`, если не передан `--closed-plan`; `parse_args` поддерживает `--flag=value` и валидирует `--keep`/`--days` без raw traceback; `brief --hook` имеет жёсткую страховку потолка `hook_cap`.
+- **Кросс-IDE хуки и POSIX:**
+  - Двуязычные (RU/EN по `lang` проекта) алерты `commit_guard`, `drift_alert` и `SessionStart`/`/compact` в `hooks_core`.
+  - `hooks cleanup-project` теперь очищает также `.claude/settings.local.json`, `.agents/hooks.json` и локальный `.agents/skills/sdd-power/`.
+  - `claude_code.py`: `_GIT_COMMIT_SKIP_RE` игнорирует флаги внутри кавычек сообщений коммита; поддержаны `cd <dir> && git commit` и `git -C <dir> commit`; в `claude_code.py`, `codex.py` и `antigravity.py` передаётся `fallback_root=root` в `state_file_path`.
+  - `hooks install` выбирает `python3` на POSIX и `python` на Windows; `antigravity/hooks.json` запускает шимы с `-X utf8`.
+
+### Документация, демо и CI
+- Приведены к v5.4 `SKILL.md`, `en/SKILL.md`, `README.md`, `README.en.md`, `references/knowledge.md`, `en/references/knowledge.md` и все шаблоны `examples/ci/*` (переведены на `sdd.py validate --strict`; `sdd.sh` обозначен как legacy POSIX-фолбэк).
+- Добавлен `DECISIONS.md` в оба демо-проекта (`examples/demo-project` и `examples/demo-project-en`).
+- В `.github/workflows/ci.yml` добавлены `windows-latest` job, проверка байт-в-байт паритета `scripts/` ↔ `en/scripts/`, валидация `antigravity/{plugin,hooks}.json` и набор регрессионных тестов `tests/test_audit_v54.py`.
+
+---
+
 ## v5.3 — Кросс-IDE паритет глобальных хуков (`hooks_core`) и оптимизация расхода токенов
 
 Единое zero-dependency Python-ядро хуков для всех трёх IDE (Antigravity, Claude Code, Codex Desktop 0.179+) без вендоринга в проектные репозитории, двусторонняя кросс-IDE синхронизация параллельных сессий и снижение токенного оверхеда почти вдвое.

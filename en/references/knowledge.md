@@ -39,15 +39,15 @@ Hit the budget — consolidate first, then add:
 1. **Drop what is obsolete** (the code was rewritten, the docs were fixed) — with a note in WORKLOG explaining why.
 2. **Merge** entries about one class of mistake or one situation.
 3. **Encode what is checkable.** A rule whose violation can be caught mechanically shouldn't live as text: a test, a linter, a CI check — then delete the entry with a reference to the check. Text is for rules of judgement.
-4. **Raise the universal:** project-wide → CLAUDE.md (picked up automatically); for all projects on the stack → `sdd.sh promote`.
+4. **Raise the universal:** project-wide → `AGENTS.md`/`CLAUDE.md` (picked up automatically); for all projects on the stack or `_common` → `sdd.py promote`.
 5. If an entry can neither be generalized nor dropped — it displaces a weaker one: priority goes to the one whose mistake costs more.
 
 ## The shared stack library
 
 ```bash
-sdd.sh promote --kind lesson  --text "signal → rule (reason)"
-sdd.sh promote --kind pattern --text "signal → solution (sample: project/path)"
-sdd.sh library                       # show the library for the project's stack
+python -X utf8 "$SDD" promote --kind lesson  --stack _common --text "signal → rule (reason)"
+python -X utf8 "$SDD" promote --kind pattern --stack python  --text "signal → solution (sample: project/path)"
+python -X utf8 "$SDD" library                       # show _common + the library for the project's stack
 ```
 
 A PATTERNS sample is a path inside the project or a SHA; a temporary folder (scratchpad, Temp) won't do — the validator catches that. Code that lives only on a server — `setup --code remote`: path existence is then not checked.

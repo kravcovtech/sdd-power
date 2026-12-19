@@ -41,6 +41,10 @@ if [ -z "$gmode" ]; then
   fi
 fi
 
+# Пропускаем merge-коммиты (паритет с commits_report --no-merges)
+parents=$(git -C "$root" rev-list --parents -n 1 HEAD 2>/dev/null || true)
+[ "$(printf '%s\n' "$parents" | wc -w)" -gt 2 ] && exit 0
+
 ct=$(git -C "$root" log -1 --format=%ct 2>/dev/null) || exit 0
 [ $(( $(date +%s) - ct )) -le 1800 ] || exit 0
 git -C "$root" log -1 --format=%B | grep -qF '[skip-sdd]' && exit 0
@@ -48,7 +52,7 @@ git -C "$root" log -1 --format=%B | grep -qF '[skip-sdd]' && exit 0
 rel_prefix=""
 if [ "$troot" != "$root" ]; then rel_prefix="${troot#"$root"/}/"; fi
 sdd_prefix="${rel_prefix}docs/sdd-power/"
-changed=$(git -C "$root" show --name-only --format= HEAD)
+changed=$(git -c core.quotepath=false -C "$root" show --name-only --format= HEAD)
 # Вложенный подпроект: если коммит не затронул ни одного файла внутри rel_prefix — выходим тихо
 if [ -n "$rel_prefix" ] && ! printf '%s\n' "$changed" | awk -v p="$rel_prefix" 'NF && index($0, p) == 1 { f = 1; exit } END { exit !f }'; then
   exit 0
@@ -63,7 +67,7 @@ if [ "$gmode" != "local-only" ]; then
     function out() { if (h != "" && c ~ /не коммит|not committed/ && c !~ /не коммитилось:|not committed:|outside git|no git|server|сервер|вне git|без git|gitignore|remote|локальн|local tracking/ && ts >= ENVIRON["PREV"]) { n++; if (n <= 3) l = l (l == "" ? "" : "; ") h } h = "" }
     incom || /<!--/ { incom = ($0 !~ /-->/); next }
     /^## \[/ { out(); if (substr($0, 5, 16) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) { ts = substr($0, 5, 16); h = substr($0, 4); gsub(/"/, "", h); gsub(/[\\]/, "", h); c = "" } next }
-    h != "" && c == "" && /Коммит|Commit/ { c = $0 }
+    h != "" && c == "" && /^([[:space:]]*-[[:space:]]*)?(\*\*)?(Коммит|Commit)(\*\*)?:/ { c = $0 }
     END { out(); if (n) printf "%d: %s%s", n, l, (n > 3 ? "; …" : "") }' "$wl")
   if [ -n "$stale" ]; then
     printf '{"decision":"block","reason":"sdd-power: коммит %s сделан, а записи WORKLOG после предыдущего коммита помечены «не коммитилось» (%s). Если их работа вошла в этот коммит — замени в поле «Коммит» на `%s` (единственная разрешённая правка старой записи). Работа правда вне git — поясни: «не коммитилось: <почему>»."}\n' "$sha" "$stale" "$sha"

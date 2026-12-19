@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Shared state, snapshot, drift detection, and in-process brief helpers for sdd-power v5.3.
+"""Shared state, snapshot, drift detection, and in-process brief helpers for sdd-power v5.4.
 
-Used across all three IDE adapters (Antigravity, Claude Code, Codex):
-- Resolves workspace and nearest docs/sdd-power tracking root (including nested subprojects and Git Bash /c/... paths).
-- Captures per-session snapshots (git HEAD, scoped HEAD, DECISIONS, WORKLOG, PLAN) for cross-IDE drift detection.
-- Stores session snapshots in Antigravity artifact scratch dir (when provided) or ~/.claude/sdd-power/state/sessions/
-  with automatic cleanup of stale session files (>14 days).
-- Runs sdd.py brief --hook in-process with configurable hook_cap (env > config.yml > IDE default).
+Delegates Git/YAML/Markdown/atomic-write primitives to sdd_core so sdd.py and hooks_core
+share a single source of truth across Antigravity, Claude Code, and Codex.
 """
 
 from __future__ import annotations
@@ -19,24 +15,34 @@ import io
 import json
 import os
 import re
-import subprocess
-import tempfile
+import sys
 import time
 from pathlib import Path
+
+_SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from sdd_core.common import (  # noqa: E402
+    configure_stdio,
+    detect_project_lang,
+    get_config_value,
+    normalize_path_str,
+    run_git_at,
+    write_text_atomic,
+)
+from sdd_core.parsers import (  # noqa: E402
+    extract_decisions_map,
+    extract_worklog_headers,
+)
 
 DEFAULT_HOOK_CAP = 10500
 CLAUDE_DEFAULT_HOOK_CAP = 9500
 SESSION_MAX_AGE_DAYS = 14
 
-
-def normalize_path_str(raw: str) -> str:
-    """Normalize Git Bash / MSYS2 style Windows paths like /c/foo/bar -> C:/foo/bar."""
-    s = (raw or "").strip()
-    if os.name == "nt" and re.match(r"^/[a-zA-Z](?:/|$)", s):
-        drive = s[1].upper()
-        rest = s[2:] if len(s) > 2 else "/"
-        return f"{drive}:{rest}"
-    return s
+# Backward-compatible aliases
+_extract_worklog_headers = extract_worklog_headers
+_extract_decisions_map = extract_decisions_map
 
 
 def resolve_workspace(payload: dict) -> Path | None:
@@ -71,31 +77,23 @@ def find_tracking_root(start: Path) -> Path | None:
 
 
 def find_tracking_root_in_git(ws: Path, git_root: Path) -> Path | None:
-    """Find nearest ancestor from ws up to git_root containing docs/sdd-power/WORKLOG.md."""
+    """Find nearest ancestor from ws up to git_root containing docs/sdd-power/{WORKLOG,PLAN}.md."""
     g_res = git_root.resolve()
     ws_res = ws.resolve()
     for base in [ws_res, *ws_res.parents]:
-        if (base / "docs" / "sdd-power" / "WORKLOG.md").is_file():
+        sdd = base / "docs" / "sdd-power"
+        if (sdd / "WORKLOG.md").is_file() or (sdd / "PLAN.md").is_file():
             return base
         if base == g_res:
             break
-    if (g_res / "docs" / "sdd-power" / "WORKLOG.md").is_file():
+    sdd_top = g_res / "docs" / "sdd-power"
+    if (sdd_top / "WORKLOG.md").is_file() or (sdd_top / "PLAN.md").is_file():
         return g_res
     return None
 
 
-def get_config_value(root: Path, key: str) -> str:
-    cfg = root / "docs" / "sdd-power" / "config.yml"
-    if not cfg.is_file():
-        return ""
-    try:
-        txt = cfg.read_text(encoding="utf-8", errors="replace")
-        m = re.search(rf"^{re.escape(key)}:\s*([^\r\n#]+)", txt, re.M | re.I)
-        if m:
-            return m.group(1).strip()
-    except Exception:
-        pass
-    return ""
+def get_project_lang(root: Path) -> str:
+    return detect_project_lang(root)
 
 
 def is_archived(root: Path) -> bool:
@@ -114,20 +112,7 @@ def get_hook_cap(root: Path, default_cap: int = DEFAULT_HOOK_CAP) -> int:
 
 
 def run_git(root: Path, *args: str, timeout: int = 4) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-        if proc.returncode == 0:
-            return proc.stdout
-    except Exception:
-        pass
-    return None
+    return run_git_at(root, *args, timeout=timeout)
 
 
 def file_sha256(path: Path) -> str:
@@ -148,63 +133,6 @@ def _read_text(path: Path) -> str:
         return ""
 
 
-def extract_worklog_headers(text: str, limit: int = 20) -> list[str]:
-    out: list[str] = []
-    in_com = False
-    for line in text.splitlines():
-        if in_com or "<!--" in line:
-            in_com = "-->" not in line
-            continue
-        if line.startswith("## [") and re.match(r"^## \[\d{4}-\d{2}-\d{2}", line):
-            out.append(line.strip())
-            if len(out) >= limit:
-                break
-    return out
-
-
-# Backward-compatible alias
-_extract_worklog_headers = extract_worklog_headers
-
-
-def extract_decisions_map(text: str) -> dict[str, dict]:
-    out: dict[str, dict] = {}
-    hdr_seen = False
-    for line in text.splitlines():
-        if not line.lstrip().startswith("|"):
-            continue
-        if re.match(r"^\s*\|[-:| ]+\|?\s*$", line):
-            continue
-        stripped = line.strip()
-        if stripped.startswith("|"):
-            stripped = stripped[1:]
-        if stripped.endswith("|") and not stripped.endswith(r"\|"):
-            stripped = stripped[:-1]
-        cols = [c.replace(r"\|", "|").strip() for c in re.split(r"(?<!\\)\|", stripped)]
-        if not hdr_seen:
-            hdr_seen = True
-            if cols and cols[0].lower() in ("id", "#", "№"):
-                continue
-        if len(cols) < 5:
-            continue
-        did = cols[0].strip().strip("`")
-        if not re.match(r"^D-\d+$", did) or did == "D-000":
-            continue
-        if cols[1].startswith("<") or cols[3].startswith("<"):
-            continue
-        out[did] = {
-            "ts": cols[1],
-            "topic": cols[2],
-            "decision": cols[3],
-            "status": cols[4],
-            "source": cols[5] if len(cols) > 5 else "",
-        }
-    return out
-
-
-# Backward-compatible alias
-_extract_decisions_map = extract_decisions_map
-
-
 def get_git_mode(root: Path) -> str:
     explicit = get_config_value(root, "git_mode").lower()
     if explicit == "none":
@@ -214,8 +142,10 @@ def get_git_mode(root: Path) -> str:
         return "none"
     if explicit in ("tracked", "local-only", "team-github"):
         return explicit
-    # Auto-detect local-only when docs/sdd-power/PLAN.md is gitignored (and not tracked)
-    if run_git(root, "ls-files", "--error-unmatch", "docs/sdd-power/PLAN.md") is None:
+    if (
+        run_git(root, "ls-files", "--error-unmatch", "docs/sdd-power/PLAN.md") is None
+        and run_git(root, "ls-files", "--error-unmatch", "docs/sdd-power/WORKLOG.md") is None
+    ):
         if (
             run_git(root, "check-ignore", "-q", "docs/sdd-power/PLAN.md") is not None
             or run_git(root, "check-ignore", "-q", "docs/sdd-power") is not None
@@ -295,6 +225,9 @@ def state_file_path(payload: dict, ide: str = "antigravity", fallback_root: Path
             return base / name
         if conv_id:
             return sessions_state_dir() / f"antigravity_{conv_id}.json"
+        if fallback_root is not None:
+            h = hashlib.sha256(str(fallback_root.resolve()).encode("utf-8")).hexdigest()[:12]
+            return sessions_state_dir() / f"antigravity_ws_{h}.json"
         return None
 
     if conv_id:
@@ -337,18 +270,17 @@ def save_state(path: Path | None, data: dict) -> None:
     if not path:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        write_text_atomic(path, json.dumps(data, ensure_ascii=False))
         if path.parent.resolve() == sessions_state_dir().resolve():
             cleanup_old_session_files(path.parent)
     except Exception:
         pass
 
 
-def diff_snapshots(prev: dict, curr: dict, root: Path) -> list[str]:
-    """Return human-readable delta lines if repo/tracking changed externally."""
+def diff_snapshots(prev: dict, curr: dict, root: Path, lang: str = "") -> list[str]:
+    """Return human-readable delta lines if repo/tracking changed externally (RU or EN)."""
+    eff_lang = (lang or get_project_lang(root)).lower()
+    is_en = eff_lang == "en"
     lines: list[str] = []
 
     old_head = prev.get("head", "")
@@ -357,31 +289,49 @@ def diff_snapshots(prev: dict, curr: dict, root: Path) -> list[str]:
     if gmode != "none" and old_head and new_head and old_head != new_head:
         gtop, rel_root = rel_root_in_git(root)
         if gtop and rel_root:
-            # Nested subproject: only report commits touching rel_root (avoid false drift from parent app commits)
             log_out = run_git(gtop, "log", "--oneline", "-n", "10", f"{old_head}..{new_head}", "--", rel_root)
             if log_out and log_out.strip():
                 commits = [c.strip() for c in log_out.splitlines() if c.strip()]
-                lines.append(f"Новые коммиты в `{rel_root}/` ({old_head[:7]}..{new_head[:7]}, {len(commits)}):")
+                hdr = (
+                    f"New commits in `{rel_root}/` ({old_head[:7]}..{new_head[:7]}, {len(commits)}):"
+                    if is_en
+                    else f"Новые коммиты в `{rel_root}/` ({old_head[:7]}..{new_head[:7]}, {len(commits)}):"
+                )
+                lines.append(hdr)
                 for c in commits[:8]:
                     lines.append(f"  - {c}")
                 if len(commits) > 8:
-                    lines.append(f"  …и ещё {len(commits) - 8}")
+                    lines.append(f"  …and {len(commits) - 8} more" if is_en else f"  …и ещё {len(commits) - 8}")
             elif prev.get("scoped_head") and curr.get("scoped_head") and prev.get("scoped_head") != curr.get("scoped_head"):
-                lines.append(
-                    f"Ветка/HEAD подпроекта `{rel_root}/` сдвинулись: "
-                    f"`{prev['scoped_head'][:7]}` → `{curr['scoped_head'][:7]}` (возможен rebase/switch)."
-                )
+                if is_en:
+                    lines.append(
+                        f"Branch/HEAD of `{rel_root}/` moved: "
+                        f"`{prev['scoped_head'][:7]}` → `{curr['scoped_head'][:7]}` (possible rebase/switch)."
+                    )
+                else:
+                    lines.append(
+                        f"Ветка/HEAD подпроекта `{rel_root}/` сдвинулись: "
+                        f"`{prev['scoped_head'][:7]}` → `{curr['scoped_head'][:7]}` (возможен rebase/switch)."
+                    )
         else:
             log_out = run_git(root, "log", "--oneline", "-n", "10", f"{old_head}..{new_head}")
             if log_out and log_out.strip():
                 commits = [c.strip() for c in log_out.splitlines() if c.strip()]
-                lines.append(f"Новые коммиты ({old_head[:7]}..{new_head[:7]}, {len(commits)}):")
+                hdr = (
+                    f"New commits ({old_head[:7]}..{new_head[:7]}, {len(commits)}):"
+                    if is_en
+                    else f"Новые коммиты ({old_head[:7]}..{new_head[:7]}, {len(commits)}):"
+                )
+                lines.append(hdr)
                 for c in commits[:8]:
                     lines.append(f"  - {c}")
                 if len(commits) > 8:
-                    lines.append(f"  …и ещё {len(commits) - 8}")
+                    lines.append(f"  …and {len(commits) - 8} more" if is_en else f"  …и ещё {len(commits) - 8}")
             else:
-                lines.append(f"Ветка/HEAD сдвинулись: `{old_head[:7]}` → `{new_head[:7]}` (возможен rebase/switch).")
+                if is_en:
+                    lines.append(f"Branch/HEAD moved: `{old_head[:7]}` → `{new_head[:7]}` (possible rebase/switch).")
+                else:
+                    lines.append(f"Ветка/HEAD сдвинулись: `{old_head[:7]}` → `{new_head[:7]}` (возможен rebase/switch).")
 
     old_dec = prev.get("decisions_map") or {}
     new_dec = curr.get("decisions_map") or {}
@@ -390,34 +340,59 @@ def diff_snapshots(prev: dict, curr: dict, root: Path) -> list[str]:
         if did not in old_dec:
             st = info.get("status", "")
             tag = "[LOCKED]" if "locked" in st.lower() else f"[{st or 'active'}]"
+            lbl = "NEW" if is_en else "НОВОЕ"
             dec_changes.append(
-                f"  - НОВОЕ {tag} **{did}** ({info.get('ts', '')}) [{info.get('topic', '')}]: {info.get('decision', '')[:220]}"
+                f"  - {lbl} {tag} **{did}** ({info.get('ts', '')}) [{info.get('topic', '')}]: {info.get('decision', '')[:220]}"
             )
         elif old_dec[did].get("status") != info.get("status") or old_dec[did].get("decision") != info.get("decision"):
+            lbl = "UPDATED" if is_en else "ИЗМЕНЕНО"
             dec_changes.append(
-                f"  - ИЗМЕНЕНО **{did}**: `{old_dec[did].get('status', '')}` → `{info.get('status', '')}` "
+                f"  - {lbl} **{did}**: `{old_dec[did].get('status', '')}` → `{info.get('status', '')}` "
                 f"[{info.get('topic', '')}]: {info.get('decision', '')[:180]}"
             )
     if dec_changes:
-        lines.append("Изменения в DECISIONS.md:")
+        lines.append("Changes in DECISIONS.md:" if is_en else "Изменения в DECISIONS.md:")
         lines.extend(dec_changes[:8])
 
     old_wl = set(prev.get("worklog_headers") or [])
     new_wl_hdrs = [h for h in (curr.get("worklog_headers") or []) if h not in old_wl]
     if new_wl_hdrs:
-        lines.append(f"Новые записи в WORKLOG.md ({len(new_wl_hdrs)}):")
+        lines.append(
+            f"New entries in WORKLOG.md ({len(new_wl_hdrs)}):"
+            if is_en
+            else f"Новые записи в WORKLOG.md ({len(new_wl_hdrs)}):"
+        )
         for h in new_wl_hdrs[:6]:
             lines.append(f"  - {h}")
     elif prev.get("worklog_sha") and curr.get("worklog_sha") and prev["worklog_sha"] != curr["worklog_sha"]:
-        lines.append("WORKLOG.md изменён вне этой сессии — проверь верхние записи.")
+        lines.append(
+            "WORKLOG.md was modified outside this session — inspect the top entries."
+            if is_en
+            else "WORKLOG.md изменён вне этой сессии — проверь верхние записи."
+        )
 
     if prev.get("plan_sha") and curr.get("plan_sha") and prev["plan_sha"] != curr["plan_sha"]:
-        lines.append("PLAN.md изменён вне этой сессии — перепроверь статусы задач/этапов.")
+        lines.append(
+            "PLAN.md was modified outside this session — re-check task and stage statuses."
+            if is_en
+            else "PLAN.md изменён вне этой сессии — перепроверь статусы задач/этапов."
+        )
 
     return lines
 
 
-def format_drift_alert(delta_lines: list[str]) -> str:
+def format_drift_alert(delta_lines: list[str], lang: str = "ru") -> str:
+    if lang.lower() == "en":
+        return (
+            "== sdd-power: EXTERNAL PROJECT UPDATE (parallel session / external commit) ==\n"
+            "While this session was idle, project state on disk changed:\n"
+            + "\n".join(delta_lines)
+            + "\n\n"
+            "ACTION BEFORE EDITING CODE:\n"
+            "1. Do NOT overwrite changes or decisions introduced by the parallel session.\n"
+            "2. Re-read affected files and `docs/sdd-power/DECISIONS.md` / `WORKLOG.md`, and reconcile your plan.\n"
+            "3. Never alter or revert LOCKED decisions without explicit owner confirmation + `sdd.py decide --supersedes D-NNN`."
+        )
     return (
         "== sdd-power: ВНЕШНЕЕ ОБНОВЛЕНИЕ ПРОЕКТА (параллельная сессия / коммит вне этой беседы) ==\n"
         "Пока эта сессия ждала, состояние проекта на диске изменилось:\n"
@@ -435,7 +410,6 @@ def resolve_sdd_py(hint_paths: list[Path] | None = None) -> Path | None:
     candidates: list[Path] = []
     if hint_paths:
         candidates.extend(hint_paths)
-    # Canonical / installed sibling: <scripts>/hooks_core/state.py -> <scripts>/sdd.py
     candidates.append(Path(__file__).resolve().parents[1] / "sdd.py")
     for p in candidates:
         if p and p.is_file():
@@ -444,11 +418,15 @@ def resolve_sdd_py(hint_paths: list[Path] | None = None) -> Path | None:
 
 
 def run_brief_in_process(sdd_py: Path, root: Path, default_cap: int = DEFAULT_HOOK_CAP) -> str:
-    spec = importlib.util.spec_from_file_location("sdd_power_engine", str(sdd_py))
-    if not spec or not spec.loader:
-        raise RuntimeError(f"cannot load {sdd_py}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    mod_name = "sdd_power_engine"
+    mod = sys.modules.get(mod_name)
+    if mod is None or getattr(mod, "__file__", "") != str(sdd_py):
+        spec = importlib.util.spec_from_file_location(mod_name, str(sdd_py))
+        if not spec or not spec.loader:
+            raise RuntimeError(f"cannot load {sdd_py}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
 
     cap_val = str(get_hook_cap(root, default_cap=default_cap))
     old_cap = os.environ.get("SDD_HOOK_CAP")
@@ -477,15 +455,6 @@ def is_compact_command(text: str) -> bool:
     return low == "/compact" or low.startswith("/compact ")
 
 
-def configure_stdio() -> None:
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
-
 def read_stdin_json() -> dict:
     try:
         raw = sys.stdin.read().lstrip("\ufeff")
@@ -495,6 +464,3 @@ def read_stdin_json() -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
-
-
-import sys  # noqa: E402

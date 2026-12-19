@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenAI Codex global hooks adapter for sdd-power v5.3 (~/.codex/hooks.json).
+"""OpenAI Codex global hooks adapter for sdd-power v5.4 (~/.codex/hooks.json).
 
 Verified live against Codex Desktop App runtime (codex-cli 0.179+, `hooks` stable=true):
   - session-start (SessionStart): injects `sdd.py brief --hook` via hookSpecificOutput.additionalContext + saves S0.
@@ -29,14 +29,18 @@ def handle_session_start(payload: dict) -> dict:
     if not root or st.is_archived(root):
         return {}
 
-    sf = st.state_file_path(payload, ide="codex")
+    is_en = st.get_project_lang(root) == "en"
+    sf = st.state_file_path(payload, ide="codex", fallback_root=root)
     if sf:
         st.save_state(sf, st.capture_snapshot(root))
 
     sdd_py = st.resolve_sdd_py()
     if not sdd_py:
         msg = (
-            "sdd-power: сводка НЕ построена (не найден scripts/sdd.py) — "
+            "sdd-power: digest NOT built (scripts/sdd.py not found) — "
+            "tracking exists in this project; run `sdd.py brief` manually before working."
+            if is_en
+            else "sdd-power: сводка НЕ построена (не найден scripts/sdd.py) — "
             "трекинг в проекте есть; запусти sdd.py brief вручную до работы."
         )
     else:
@@ -44,18 +48,29 @@ def handle_session_start(payload: dict) -> dict:
             msg = st.run_brief_in_process(sdd_py, root, default_cap=st.DEFAULT_HOOK_CAP)
             if not msg:
                 msg = (
-                    "sdd-power: сводка НЕ построена (пустой вывод) — "
+                    "sdd-power: digest NOT built (empty output) — "
+                    "tracking exists in this project; run `sdd.py brief` manually before working."
+                    if is_en
+                    else "sdd-power: сводка НЕ построена (пустой вывод) — "
                     "трекинг в проекте есть; запусти sdd.py brief вручную до работы."
                 )
         except Exception as exc:
             msg = (
-                f"sdd-power: сводка НЕ построена ({exc}) — "
+                f"sdd-power: digest NOT built ({exc}) — "
+                "tracking exists in this project; run `sdd.py brief` manually before working."
+                if is_en
+                else f"sdd-power: сводка НЕ построена ({exc}) — "
                 "трекинг в проекте есть; запусти sdd.py brief вручную до работы."
             )
 
     source = str(payload.get("source") or "").strip().lower()
     if source == "compact":
-        msg = "== sdd-power: сводка автоматически восстановлена после /compact ==\n\n" + msg
+        banner = (
+            "== sdd-power: digest automatically restored after /compact ==\n\n"
+            if is_en
+            else "== sdd-power: сводка автоматически восстановлена после /compact ==\n\n"
+        )
+        msg = banner + msg
 
     return {
         "hookSpecificOutput": {
@@ -73,18 +88,19 @@ def handle_user_prompt(payload: dict) -> dict:
     if not root or st.is_archived(root):
         return {}
 
-    sf = st.state_file_path(payload, ide="codex")
+    lang = st.get_project_lang(root)
+    sf = st.state_file_path(payload, ide="codex", fallback_root=root)
     prev = st.load_state(sf)
     curr = st.capture_snapshot(root)
     st.save_state(sf, curr)
 
     if prev and prev.get("root") == str(root.resolve()):
-        delta = st.diff_snapshots(prev, curr, root)
+        delta = st.diff_snapshots(prev, curr, root, lang=lang)
         if delta:
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
-                    "additionalContext": st.format_drift_alert(delta),
+                    "additionalContext": st.format_drift_alert(delta, lang=lang),
                 }
             }
     return {}
@@ -99,12 +115,10 @@ def handle_stop(payload: dict) -> dict:
     if not troot:
         return {}
 
-    # Always update end-of-turn baseline so Codex's own edits won't trigger false drift on next prompt
-    sf = st.state_file_path(payload, ide="codex")
+    sf = st.state_file_path(payload, ide="codex", fallback_root=troot)
     if sf:
         st.save_state(sf, st.capture_snapshot(troot))
 
-    # Prevent infinite continuation loop when Codex re-invokes Stop after a hook block
     if payload.get("stop_hook_active"):
         return {}
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sdd-power v5.3 — fast zero-dependency Python engine for tracking, briefs, decisions, hooks, validation, and maintenance.
+"""sdd-power v5.4 — fast zero-dependency Python engine for tracking, briefs, decisions, hooks, validation, and maintenance.
 
 Commands:
   setup [--name N] [--docs "f1 f2"] [--stack S] [--code local|remote] [--mode docs|tickets] [--git-mode tracked|local-only|team-github|none] [--adopt] [--lang ru|en] [--hooks] [--vendored] [--gitignore]
@@ -34,142 +34,75 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable
 
-SDD_VERSION = "5.3.0"
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
-ANCHOR_OPEN = "<!-- sdd-power -->"
-ANCHOR_CLOSE = "<!-- /sdd-power -->"
-TRACK_FILES = ("PLAN.md", "WORKLOG.md", "TIMELINE.md", "LESSONS.md")
-VALID_GIT_MODES = ("tracked", "local-only", "team-github", "none")
-DECISION_ID_RE = re.compile(r"^D-\d+$")
-
-# Stage ID: digits with optional dots, YYYY-MM sprint IDs, or alphanumeric suffixes (e.g. 0.7, 12, 4B, 2026-12)
-STAGE_ID_RE = re.compile(r"^## (?:Этап|Stage) ([0-9]+(?:[.-][0-9]+)*[A-Za-z]?)\.")
-TASK_LINE_RE = re.compile(r"^- \[(.)\]\s*(.*)$")
-TASK_NUM_RE = re.compile(r"^([0-9]+[A-Za-z]?(?:\.[0-9]+[A-Za-z]?)+)(?:[\s.):]+|$)")
-TICKET_NUM_RE = re.compile(r"^([A-Z][A-Z0-9]*-[0-9]+)(?:[\s.):—–-]+|$)")
-TICKET_ANY_RE = re.compile(r"\b([A-Z][A-Z0-9]*-[0-9]+)\b")
-TOKEN_RE = re.compile(r"\b[0-9]+[A-Za-z]?(?:\.[0-9]+[A-Za-z]?)+\b")
-DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
-PH_RE = re.compile(r"^(?:$|<.*>$|<[^>]*>[*\s]*$)")
-BRIEF_PH_LINE_RE = re.compile(r"^## <|\*\*(?:Правило|Причина|Сигнал|Rule|Reason|Signal):\*\*\s*<")
-OPS_TAG_RE = re.compile(r"\[(?:ops|audit|content|hotfix|support)\]", re.I)
-
-CLOSED_TL_STATUSES = {"завершён", "completed"}
-ACTIVE_TL_STATUSES = {"в работе", "in progress"}
-DEFERRED_TL_STATUSES = {"отложен", "пауза", "deferred", "paused"}
-CANCELLED_TL_STATUSES = {"отменён", "cancelled"}
-ALL_TL_STATUSES = (
-    {"не начат", "not started", "заблокирован", "blocked"}
-    | ACTIVE_TL_STATUSES
-    | CLOSED_TL_STATUSES
-    | DEFERRED_TL_STATUSES
-    | CANCELLED_TL_STATUSES
+from sdd_core.common import (  # noqa: E402
+    ACTIVE_TL_STATUSES,
+    ALL_TL_STATUSES,
+    ANCHOR_CLOSE,
+    ANCHOR_OPEN,
+    BRIEF_PH_LINE_RE,
+    CANCELLED_TL_STATUSES,
+    CLOSED_STAGE_TITLE_RE,
+    CLOSED_TL_STATUSES,
+    COMMIT_FIELD_RE,
+    DATE_RE,
+    DECISION_ID_RE,
+    DEFERRED_TL_STATUSES,
+    OPS_TAG_RE,
+    PH_RE,
+    SDD_VERSION,
+    SHA_RE,
+    STAGE_ID_RE,
+    TASK_LINE_RE,
+    TASK_NUM_RE,
+    TICKET_ANY_RE,
+    TICKET_NUM_RE,
+    TOKEN_RE,
+    TRACK_FILES,
+    VALID_GIT_MODES,
+    configure_stdio,
+    detect_project_lang,
+    die,
+    extract_stagewords,
+    extract_tokens,
+    first_date,
+    is_date_prefix,
+    is_placeholder,
+    normalize_path_str,
+    now_str,
+    parent_num,
+    parse_config_text,
+    read_text,
+    run_git_at as _core_run_git_at,
+    sha256_file,
+    short_words,
+    split_md_row as _split_md_row,
+    today_str,
+    update_config_text,
+    write_text_atomic,
 )
-
-
-def configure_stdio() -> None:
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
-
-def today_str() -> str:
-    return dt.datetime.now().strftime("%Y-%m-%d")
-
-
-def now_str() -> str:
-    return dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-
-
-def die(msg: str) -> None:
-    print(msg, file=sys.stderr)
-    sys.exit(2)
-
-
-def read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        return ""
-
-
-def write_text_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
-
-
-def short_words(s: str, n: int) -> str:
-    parts = s.split()
-    if len(parts) <= n:
-        return s
-    return " ".join(parts[:n]) + "…"
-
-
-def first_date(s: str) -> str:
-    m = DATE_RE.search(s)
-    return m.group(0) if m else ""
-
-
-def is_date_prefix(s: str) -> bool:
-    return bool(re.match(r"^\d{4}-\d{2}-\d{2}", s))
-
-
-def is_placeholder(s: str) -> bool:
-    return bool(PH_RE.match(s.strip()))
-
-
-def extract_tokens(line: str) -> list[str]:
-    out: list[str] = []
-    for m in TOKEN_RE.finditer(line):
-        start = m.start()
-        if start >= 1 and line[start - 1] in "§":
-            continue
-        if start >= 2 and line[start - 2 : start] == "§ ":
-            continue
-        if start >= 1 and re.match(r"[0-9A-Za-z_.]", line[start - 1]):
-            continue
-        out.append(m.group(0))
-    return out
-
-
-def parent_num(n: str) -> str:
-    return re.sub(r"\.[0-9]+[A-Za-z]?$", "", n)
-
-
-def extract_stagewords(s: str) -> list[str]:
-    out: list[str] = []
-    for pat in (
-        re.compile(
-            r"(?:[Ээ]тап[а-я]*)\s+([0-9]+(?:[.-][0-9]+)*[A-Za-z]?(?:\s*(?:,|и|–|-)\s*[0-9]+(?:[.-][0-9]+)*[A-Za-z]?)*)"
-        ),
-        re.compile(
-            r"(?:[Ss]tage[s]?)\s+([0-9]+(?:[.-][0-9]+)*[A-Za-z]?(?:\s*(?:,|and|–|-)\s*[0-9]+(?:[.-][0-9]+)*[A-Za-z]?)*)"
-        ),
-    ):
-        for m in pat.finditer(s):
-            for num in re.findall(r"[0-9]+(?:[.-][0-9]+)*[A-Za-z]?", m.group(1)):
-                out.append(num)
-    return out
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+from sdd_core.hooks_cli import (  # noqa: E402
+    _antigravity_plugin_dir,
+    _claude_global_hooks_installed,
+    _claude_home,
+    _codex_global_hooks_installed,
+    _codex_home,
+    cmd_hooks,
+    install_claude_hooks,
+)
+from sdd_core.parsers import (  # noqa: E402
+    link_header_to_stage,
+    parse_decisions,
+    parse_plan,
+    parse_timeline,
+    parse_worklog_entries,
+)
 
 
 class SddContext:
@@ -202,10 +135,7 @@ class SddContext:
 
     def _resolve_root(self, root_arg: str) -> Path:
         if root_arg:
-            p = root_arg
-            if re.match(r"^/[a-zA-Z]/", p) and os.name == "nt":
-                p = f"{p[1].upper()}:{p[2:]}"
-            return Path(p).resolve()
+            return Path(normalize_path_str(root_arg)).resolve()
         # Walk up looking for docs/sdd-power before falling back to git toplevel
         cwd = Path.cwd().resolve()
         for base in [cwd, *cwd.parents]:
@@ -215,25 +145,12 @@ class SddContext:
                 return base
         top = self.run_git_at(cwd, "rev-parse", "--show-toplevel")
         if top:
-            return Path(top.strip()).resolve()
+            return Path(normalize_path_str(top.strip())).resolve()
         return cwd
 
     @staticmethod
     def run_git_at(cwd: Path, *args: str, timeout: int = 8) -> str | None:
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(cwd), *args],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-            )
-            if proc.returncode == 0:
-                return proc.stdout
-        except Exception:
-            pass
-        return None
+        return _core_run_git_at(cwd, *args, timeout=timeout)
 
     def run_git(self, *args: str, timeout: int = 8) -> str | None:
         return self.run_git_at(self.root, *args, timeout=timeout)
@@ -253,9 +170,7 @@ class SddContext:
         return self._git_top_cache
 
     def _resolve_git_path(self, raw: str) -> Path:
-        s = raw.strip()
-        if re.match(r"^/[a-zA-Z]/", s) and os.name == "nt":
-            s = f"{s[1].upper()}:{s[2:]}"
+        s = normalize_path_str(raw)
         p = Path(s)
         if not p.is_absolute():
             p = self.root / p
@@ -358,37 +273,16 @@ class SddContext:
             return p.as_posix()
 
     def doc_abs(self, raw: str) -> Path:
-        if re.match(r"^/[a-zA-Z]/", raw) and os.name == "nt":
-            raw = f"{raw[1].upper()}:{raw[2:]}"
-        p = Path(raw)
+        norm = normalize_path_str(raw)
+        p = Path(norm)
         if p.is_absolute():
             return p
-        return self.root / raw
+        return self.root / norm
 
     def load_conf(self) -> dict[str, str]:
         if self._conf_cache is not None:
             return self._conf_cache
-        data: dict[str, str] = {}
-        if self.config.is_file():
-            cur_list_key: str | None = None
-            list_items: list[str] = []
-            for raw in read_text(self.config).splitlines():
-                stripped = raw.strip()
-                if not stripped or stripped.startswith("#"):
-                    continue
-                if cur_list_key and re.match(r"^-\s+", stripped):
-                    list_items.append(re.sub(r"^-\s+", "", stripped).strip())
-                    data[cur_list_key] = " ".join(list_items)
-                    continue
-                cur_list_key = None
-                list_items = []
-                m = re.match(r"^([a-zA-Z0-9_-]+):\s*(.*)$", raw)
-                if m:
-                    k, v = m.group(1), m.group(2).strip()
-                    if v == "":
-                        cur_list_key = k
-                    else:
-                        data[k] = v
+        data = parse_config_text(read_text(self.config)) if self.config.is_file() else {}
         self._conf_cache = data
         return data
 
@@ -397,19 +291,8 @@ class SddContext:
 
     def set_conf(self, key: str, value: str) -> None:
         self.sdd.mkdir(parents=True, exist_ok=True)
-        lines = read_text(self.config).splitlines() if self.config.is_file() else ["# sdd-power: настройки проекта"]
-        out: list[str] = []
-        done = False
-        for line in lines:
-            if line.startswith(f"{key}:"):
-                if not done:
-                    out.append(f"{key}: {value}")
-                    done = True
-                continue
-            out.append(line)
-        if not done:
-            out.append(f"{key}: {value}")
-        write_text_atomic(self.config, "\n".join(out) + "\n")
+        old = read_text(self.config) if self.config.is_file() else ""
+        write_text_atomic(self.config, update_config_text(old, key, value))
         self._conf_cache = None
         self._git_mode_cache = None
 
@@ -419,20 +302,39 @@ class SddContext:
         return "snapshot_date"
 
     def trk_lang(self, lang_arg: str = "") -> str:
-        if lang_arg:
-            return lang_arg
-        c = self.get_conf("lang")
-        if c:
-            return c
-        if self.plan.is_file():
-            head = "\n".join(read_text(self.plan).splitlines()[:20])
-            if re.search(r"^(?:Last updated:|## Stage )", head, re.M):
-                return "en"
-        if (self.assets_dir / "PLAN.template.md").is_file():
-            head = "\n".join(read_text(self.assets_dir / "PLAN.template.md").splitlines()[:10])
-            if re.search(r"^Last updated:", head, re.M):
-                return "en"
-        return "ru"
+        return detect_project_lang(self.root, lang_arg=lang_arg, assets_dir=self.assets_dir)
+
+    def _assets_dir_is_en(self, d: Path) -> bool:
+        plan_tpl = d / "PLAN.template.md"
+        if not plan_tpl.is_file():
+            return False
+        head = "\n".join(read_text(plan_tpl).splitlines()[:10])
+        return bool(re.search(r"^Last updated:", head, re.M))
+
+    def template_path(self, fname: str, lang: str = "") -> Path:
+        """Resolve template file matching eff_lang ('en' or 'ru') across repo and installed IDEs."""
+        eff = self.trk_lang(lang)
+        if eff == "en":
+            candidates = [
+                self.assets_dir / "en" / fname,
+                self.skill_dir / "en" / "assets" / fname,
+            ]
+            if self._assets_dir_is_en(self.assets_dir):
+                candidates.insert(0, self.assets_dir / fname)
+            for c in candidates:
+                if c.is_file():
+                    return c
+        else:
+            candidates = [
+                self.assets_dir / "ru" / fname,
+            ]
+            if not self._assets_dir_is_en(self.assets_dir):
+                candidates.insert(0, self.assets_dir / fname)
+            candidates.append(self.skill_dir.parent / "assets" / fname)
+            for c in candidates:
+                if c.is_file():
+                    return c
+        return self.assets_dir / fname
 
     def is_archived(self) -> bool:
         return self.get_conf("status").lower() == "archived"
@@ -455,347 +357,8 @@ class SddContext:
 
 
 # ---------------------------------------------------------------------------
-# Parsing helpers (PLAN, TIMELINE, WORKLOG, LESSONS, PATTERNS)
+# Brief & decision rendering helpers (parsers imported from sdd_core.parsers)
 # ---------------------------------------------------------------------------
-
-
-def parse_worklog_entries(text: str) -> list[dict]:
-    entries: list[dict] = []
-    in_com = False
-    in_ph = False
-    cur: dict | None = None
-    for idx, line in enumerate(text.splitlines(), 1):
-        if in_com or "<!--" in line:
-            in_com = "-->" not in line
-            continue
-        if line.startswith("## [") and not is_date_prefix(line[4:]):
-            if cur is not None:
-                entries.append(cur)
-                cur = None
-            in_ph = True
-            continue
-        if in_ph and not line.startswith("## "):
-            continue
-        in_ph = False
-        if line.startswith("## ["):
-            if cur is not None:
-                entries.append(cur)
-            ts = line[4:20].rstrip("]").strip()
-            date = ts[:10]
-            h_body = re.sub(r"^## \[[^\]]*\]\s*(?:—|–|-)?\s*", "", line)
-            hnums: list[str] = []
-            for tok in extract_tokens(h_body):
-                pos = h_body.find(tok)
-                if 0 <= pos <= 3:
-                    hnums.append(tok)
-            cur = {
-                "line": idx,
-                "hdr": line,
-                "title": line[3:],
-                "date": date,
-                "ts": ts,
-                "lines": 0,
-                "bytes": 0,
-                "commit_line": "",
-                "decisions_line": "",
-                "has_commit": False,
-                "has_sha_or_tag": False,
-                "hnums": hnums,
-                "body_lines": [],
-            }
-            continue
-        if cur is not None:
-            cur["body_lines"].append(line)
-            if line.strip() and not line.startswith("---"):
-                cur["lines"] += 1
-                cur["bytes"] += len(line.encode("utf-8")) + 1
-            if not cur["decisions_line"] and re.search(
-                r"\*\*(?:Решения и причины|Decisions and reasons|Решения|Decisions):\*\*", line
-            ):
-                cur["decisions_line"] = re.sub(
-                    r"^(?:-\s*)?\*\*(?:Решения и причины|Decisions and reasons|Решения|Decisions):\*\*\s*",
-                    "",
-                    line.strip(),
-                ).strip()
-            if not cur["commit_line"] and ("Коммит" in line or "Commit" in line):
-                cur["commit_line"] = line
-                cur["has_commit"] = True
-                if SHA_RE.search(line) or re.search(
-                    r"не коммит|без коммита|с кодом|этим коммитом|в этом коммите|локальн|"
-                    r"not committed|with the code|in this commit|no commit|local tracking",
-                    line,
-                    re.I,
-                ):
-                    cur["has_sha_or_tag"] = True
-    if cur is not None:
-        entries.append(cur)
-    return entries
-
-
-def parse_plan(text: str) -> dict:
-    lines = text.splitlines()
-    stages: dict[str, dict] = {}
-    stage_order: list[str] = []
-    tasks: list[dict] = []
-    known: dict[str, int] = {}
-    dup_nums: set[str] = set()
-    ptk: dict[str, str] = {}
-    plan_upd = ""
-    cur: str | None = None
-    last_t_idx: int | None = None
-
-    for idx, line in enumerate(lines, 1):
-        m = STAGE_ID_RE.match(line)
-        if m:
-            if cur is not None:
-                stages[cur]["end_line"] = idx - 1
-            sid = m.group(1)
-            cur = sid
-            last_t_idx = None
-            if sid not in stages:
-                stage_order.append(sid)
-            title = re.sub(r"^## (?:Этап|Stage) [0-9]+(?:[.-][0-9]+)*[A-Za-z]?\.\s*", "", line)
-            title = re.sub(r"\s*(?:—|–|-)\s*(?:закрыт|closed).*$", "", title)
-            stages[sid] = {
-                "id": sid,
-                "head": line,
-                "title": title,
-                "start_line": idx,
-                "end_line": len(lines),
-                "hclosed": bool(re.search(r"(?:—|–|-)\s*(?:закрыт|closed)", line)),
-                "mclosed": False,
-                "dod": "",
-                "dod_line": "",
-                "sosn": False,
-                "ntask": 0,
-                "nph": 0,
-                "tdone": 0,
-                "tdeferred": 0,
-                "tblocked": 0,
-                "wip_idx": None,
-                "todo_idx": None,
-            }
-            for tk in TICKET_ANY_RE.findall(line):
-                ptk.setdefault(tk, sid)
-            continue
-
-        if not stage_order and re.match(r"^(?:Последнее обновление|Last updated):", line):
-            plan_upd = first_date(line)
-            continue
-
-        if line.startswith("## ") or re.match(r"^---+$", line):
-            if cur is not None:
-                stages[cur]["end_line"] = idx - 1
-                cur = None
-                last_t_idx = None
-            continue
-
-        if cur is None:
-            continue
-
-        if re.match(r"^<!--\s*(?:закрыт|closed)", line):
-            stages[cur]["mclosed"] = True
-            continue
-        if re.match(r"^\*\*(?:DoD этапа|Stage DoD):\*\*", line):
-            v = re.sub(r"^\*\*(?:DoD этапа|Stage DoD):\*\*\s*", "", line)
-            stages[cur]["dod"] = "ph" if is_placeholder(v) else "ok"
-            stages[cur]["dod_line"] = line
-            continue
-        if re.match(r"^(?:\*\*)?(?:Основание|Basis)(?:\*\*)?\s*:", line):
-            stages[cur]["sosn"] = True
-            continue
-
-        tm = TASK_LINE_RE.match(line)
-        if tm:
-            st = tm.group(1)
-            raw_t = tm.group(2).replace("**", "")
-            tnum = ""
-            nm = TASK_NUM_RE.match(raw_t)
-            if nm:
-                tnum = nm.group(1)
-                t_clean = raw_t[nm.end() :].strip()
-            else:
-                tkm = TICKET_NUM_RE.match(raw_t)
-                if tkm:
-                    tnum = tkm.group(1)
-                    t_clean = raw_t[tkm.end() :].strip()
-                    ptk.setdefault(tnum, cur)
-                else:
-                    t_clean = raw_t.strip()
-            for tk in TICKET_ANY_RE.findall(line):
-                ptk.setdefault(tk, cur)
-            is_ph = is_placeholder(t_clean) or t_clean.startswith("<")
-            t_rec = {
-                "stage": cur,
-                "status": st,
-                "line": idx,
-                "raw": line,
-                "num": tnum,
-                "title": t_clean,
-                "ph": is_ph,
-                "osn": bool(re.search(r"(?:Основание|Basis)(?:\*\*)?\s*:", line)),
-                "prov": bool(re.search(r"(?:Проверка|Verification)(?:\*\*)?\s*:", line)),
-                "sublines": [],
-            }
-            tasks.append(t_rec)
-            t_idx = len(tasks) - 1
-            last_t_idx = t_idx
-            st_obj = stages[cur]
-            st_obj["ntask"] += 1
-            if is_ph:
-                st_obj["nph"] += 1
-            if st == "x":
-                st_obj["tdone"] += 1
-            elif st == "-":
-                st_obj["tdeferred"] += 1
-            elif st == "!":
-                st_obj["tblocked"] += 1
-            elif st == "~":
-                if st_obj["wip_idx"] is None:
-                    st_obj["wip_idx"] = t_idx
-            else:
-                if st_obj["todo_idx"] is None:
-                    st_obj["todo_idx"] = t_idx
-            if tnum:
-                if tnum in known:
-                    dup_nums.add(tnum)
-                known[tnum] = t_idx
-            continue
-
-        if last_t_idx is not None:
-            if line.strip() and not line.startswith("**"):
-                tasks[last_t_idx]["sublines"].append(line)
-            if re.match(r"^\s+(?:-\s*)?(?:\*\*)?(?:Основание|Basis)", line):
-                tasks[last_t_idx]["osn"] = True
-            if re.match(r"^\s+(?:-\s*)?(?:\*\*)?(?:Проверка|Verification)", line):
-                tasks[last_t_idx]["prov"] = True
-
-    return {
-        "lines": lines,
-        "stages": stages,
-        "order": stage_order,
-        "tasks": tasks,
-        "known": known,
-        "dup": dup_nums,
-        "ptk": ptk,
-        "updated": plan_upd,
-    }
-
-
-def parse_timeline(text: str) -> dict:
-    tl: dict[str, str] = {}
-    order: list[str] = []
-    updated = ""
-    pos_lines: list[str] = []
-    pos_text = ""
-    for line in text.splitlines():
-        m = re.match(r"^\|\s*([0-9]+(?:[.-][0-9]+)*[A-Za-z]?)\.", line)
-        if m:
-            cols = line.split("|")
-            sid = m.group(1)
-            stt = cols[2].strip() if len(cols) > 2 else ""
-            tl[sid] = stt
-            order.append(sid)
-        elif re.match(r"^\*\*(?:Обновлено|Updated):\*\*", line):
-            updated = first_date(line)
-        elif re.match(r"^\*\*(?:Текущее положение|Следующий шаг|Current position|Next step):\*\*", line):
-            pos_lines.append(line)
-            if re.match(r"^\*\*(?:Текущее положение|Current position):\*\*", line):
-                pos_text = re.sub(r"^\*\*(?:Текущее положение|Current position):\*\*\s*", "", line)
-    return {
-        "status": tl,
-        "order": order,
-        "updated": updated,
-        "pos_lines": pos_lines,
-        "pos_text": pos_text,
-    }
-
-
-def link_header_to_stage(hdr: str, plan: dict) -> str:
-    known = plan["known"]
-    tasks = plan["tasks"]
-    stages = plan["stages"]
-    ptk = plan["ptk"]
-    for tok in extract_tokens(hdr):
-        if tok in known:
-            return tasks[known[tok]]["stage"]
-        if tok in stages:
-            return tok
-        p = parent_num(tok)
-        if p in stages:
-            return p
-    for tk in TICKET_ANY_RE.findall(hdr):
-        if tk in ptk:
-            return ptk[tk]
-    for sw in extract_stagewords(hdr):
-        if sw in stages:
-            return sw
-    h_body = re.sub(r"^## \[[^\]]*\]\s*(?:—|–|-)?\s*", "", hdr)
-    lm = re.match(r"^([0-9]+(?:[.-][0-9]+)*[A-Za-z]?)(?:[\s.):—–-]+|$)", h_body)
-    if lm and lm.group(1) in stages:
-        return lm.group(1)
-    for sid in plan["order"]:
-        t = stages[sid]["title"]
-        if len(t.encode("utf-8")) >= 20 and t in hdr:
-            return sid
-    return ""
-
-
-def _split_md_row(line: str) -> list[str]:
-    stripped = line.strip()
-    if stripped.startswith("|"):
-        stripped = stripped[1:]
-    if stripped.endswith("|") and not stripped.endswith(r"\|"):
-        stripped = stripped[:-1]
-    return [c.replace(r"\|", "|").strip() for c in re.split(r"(?<!\\)\|", stripped)]
-
-
-def parse_decisions(text: str) -> list[dict]:
-    rows: list[dict] = []
-    hdr_seen = False
-    for idx, line in enumerate(text.splitlines(), 1):
-        if not line.lstrip().startswith("|"):
-            continue
-        if re.match(r"^\s*\|[-:| ]+\|?\s*$", line):
-            continue
-        cols = _split_md_row(line)
-        if not hdr_seen:
-            hdr_seen = True
-            if cols and cols[0].lower() in ("id", "#", "№"):
-                continue
-        if len(cols) < 5:
-            continue
-        did = cols[0].strip().strip("`")
-        ts = cols[1].strip()
-        topic = cols[2].strip()
-        decision = cols[3].strip()
-        status = cols[4].strip()
-        source = cols[5].strip() if len(cols) > 5 else ""
-        if did == "D-000" or ts.startswith("<") or decision.startswith("<"):
-            continue
-        if not DECISION_ID_RE.match(did):
-            continue
-        st_low = status.lower()
-        sup_m = re.search(r"superseded\s+by\s+(D-\d+)", status, re.I)
-        is_sup = bool(sup_m) or st_low.startswith(("superseded", "отменен", "отменён", "перекрыт"))
-        is_locked = (not is_sup) and ("locked" in st_low or "закреп" in st_low)
-        is_active = (not is_sup) and (is_locked or "active" in st_low or "действ" in st_low or not st_low)
-        rows.append(
-            {
-                "line": idx,
-                "id": did,
-                "ts": ts,
-                "topic": topic,
-                "decision": decision,
-                "status": status,
-                "source": source,
-                "is_locked": is_locked,
-                "is_active": is_active,
-                "is_superseded": is_sup,
-                "superseded_by": sup_m.group(1) if sup_m else "",
-            }
-        )
-    return rows
 
 
 def render_decisions_brief(ctx: SddContext, hook_mode: bool = False) -> str:
@@ -1180,10 +743,14 @@ def commits_report(ctx: SddContext) -> list[str]:
     if mode == "local-only":
         for e in parse_worklog_entries(wl_main_txt):
             if is_date_prefix(e["ts"]) and not re.search(r"трекинг развёрнут|tracking initialized", e["title"], re.I):
-                local_entries_ts.append(e["ts"])
-                m_hl = re.search(r"(?:локальный трекинг|local tracking)\s*\(\s*HEAD\s+([0-9a-f]{7,40})\s*\)", e.get("commit_line", ""), re.I)
+                cline = e.get("commit_line", "")
+                m_hl = re.search(r"(?:локальный трекинг|local tracking)\s*\(\s*HEAD\s+([0-9a-f]{7,40})\s*\)", cline, re.I)
                 if m_hl:
                     local_head_refs.add(m_hl.group(1)[:7].lower())
+                elif not SHA_RE.search(cline):
+                    # Only entries NOT bound to an explicit commit SHA can match by timestamp window
+                    local_entries_ts.append(e["ts"])
+        local_entries_ts.sort()
 
     gtop = ctx.git_toplevel() or ctx.root
     rel_root = ctx.rel_root_in_git()
@@ -1227,9 +794,20 @@ def commits_report(ctx: SddContext) -> list[str]:
             if any(ps in local_head_refs for ps in p_shas):
                 local_ok = True
             elif local_entries_ts:
-                # Fresh WORKLOG entry written between previous commit and this commit (+30m slack handled by ts >= prev_c_ts)
-                if any(ets >= (prev_c_ts or c_ts) for ets in local_entries_ts):
-                    local_ok = True
+                # Consume at most one unbound WORKLOG entry per commit in [prev_c_ts, c_ts + 30m]
+                lo_bound = prev_c_ts or c_ts
+                hi_bound = ""
+                if c_ts and len(c_ts) >= 16:
+                    try:
+                        hi_dt = dt.datetime.strptime(c_ts[:16], "%Y-%m-%d %H:%M") + dt.timedelta(minutes=30)
+                        hi_bound = hi_dt.strftime("%Y-%m-%d %H:%M")
+                    except Exception:
+                        hi_bound = ""
+                for idx_e, ets in enumerate(local_entries_ts):
+                    if ets >= lo_bound and (not hi_bound or ets <= hi_bound):
+                        local_ok = True
+                        local_entries_ts.pop(idx_e)
+                        break
         acc = (ch[:7] in all_shas) or (ch in skips) or wl_hit or sdd_only or local_ok
         prev_c_ts = c_ts or prev_c_ts
         if acc and not bad:
@@ -1438,6 +1016,8 @@ def run_validate(ctx: SddContext) -> tuple[int, int, list[str], list[str]]:
         st_lbl = tl["status"].get(sid) or "не начат"
         msgs.append(f"ПРЕДУПРЕЖДЕНИЕ: этап {sid} ({st_lbl}): {', '.join(parts)} — детализируй, когда этап возьмёшь в работу.")
 
+    for ds in sorted(plan.get("dup_stages") or ()):
+        msgs.append(f"ОШИБКА: этап {ds} повторяется в PLAN.md — номера этапов должны быть уникальны.")
     for dn in sorted(plan["dup"]):
         msgs.append(f"ОШИБКА: номер задачи {dn} повторяется в PLAN.md — ссылки WORKLOG и LESSONS станут двусмысленными.")
     if inprog > 3:
@@ -1907,7 +1487,7 @@ def render_open_and_position(ctx: SddContext, hook_mode: bool = False) -> str:
             continue
         if re.search(r"\|\s*<", line):
             continue
-        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        cols = _split_md_row(line)
         st = cols[-1] if cols else ""
         kind = ""
         if re.match(r"^(?:Открытые вопросы|Open questions)", sec) and not re.search(
@@ -2131,10 +1711,10 @@ def cmd_init(
                     print(f"  подобран {ctx.rel(src)} → docs/sdd-power/{f}  [старая версия трекинга: отметь миграцию в WORKLOG]")
                     continue
                 print(f"  {ctx.rel(src)} не похож на трекинг sdd-power — не тронут")
-        tpl = ctx.assets_dir / f"{f[:-3]}.template.md"
+        tpl = ctx.template_path(f"{f[:-3]}.template.md", lang=eff_lang)
         if not tpl.is_file():
             die(f"нет шаблона {tpl}")
-        content = read_text(tpl).replace(ph_name, nm)
+        content = read_text(tpl).replace("<project name>", nm).replace("<название проекта>", nm)
         write_text_atomic(dst, content)
         print(f"  создан из шаблона: docs/sdd-power/{f}")
 
@@ -2393,6 +1973,9 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
         cap = 10500
     core_blocks = [b for b in (head, part1, part_dec, part2, part3, part4) if b]
     out = "\n\n".join(core_blocks)
+    if len(out) > cap - 80:
+        # Hard safety guard so IDE hook stdout caps (e.g. Claude Code 10k) never silently chop the tail
+        out = out[: cap - 120].rstrip() + "\n…(сводка обрезана по жёсткому лимиту hook_cap; детали — `sdd.py brief`)"
     rem = max(0, cap - len(out) - 120)
 
     kb_items = [(5, "LESSONS", part5, 0.45), (6, "PATTERNS", part6, 0.35), (7, "Библиотека", part7, 0.20)]
@@ -2441,7 +2024,8 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
 def cmd_stage(ctx: SddContext, stage_id: str, slug: str) -> Path:
     if not stage_id or not slug:
         die("нужно: sdd.py stage <ID> <slug>")
-    tpl = ctx.assets_dir / "STAGE.template.md"
+    eff_lang = ctx.trk_lang()
+    tpl = ctx.template_path("STAGE.template.md", lang=eff_lang)
     if not tpl.is_file():
         die(f"нет шаблона {tpl}")
     ctx.stages.mkdir(parents=True, exist_ok=True)
@@ -2451,7 +2035,6 @@ def cmd_stage(ctx: SddContext, stage_id: str, slug: str) -> Path:
         return out
     plan = parse_plan(read_text(ctx.plan)) if ctx.plan.is_file() else {"stages": {}}
     title = plan["stages"][stage_id]["title"] if stage_id in plan["stages"] else ""
-    eff_lang = ctx.trk_lang()
     gmode = ctx.git_mode()
     txt = read_text(tpl)
     if eff_lang == "en":
@@ -2872,6 +2455,7 @@ def cmd_log(
     eff_lang = ctx.trk_lang()
     c_val = _normalize_commit_arg(ctx, commit, eff_lang)
 
+    eff_closed_plan = closed_plan.strip() or (", ".join(done_ids) if done_ids else "")
     if eff_lang == "en":
         entry_lines = [
             f"## [{ts}] — {title}",
@@ -2882,7 +2466,7 @@ def cmd_log(
         ]
         if decisions:
             entry_lines.append(f"- **Decisions and reasons:** {decisions}")
-        entry_lines.append(f"- **Closed in PLAN.md:** {closed_plan or 'none'}")
+        entry_lines.append(f"- **Closed in PLAN.md:** {eff_closed_plan or 'none'}")
         entry_lines.append(f"- **Lesson / pattern for KB:** {kb or 'none'}")
     else:
         entry_lines = [
@@ -2894,7 +2478,7 @@ def cmd_log(
         ]
         if decisions:
             entry_lines.append(f"- **Решения и причины:** {decisions}")
-        entry_lines.append(f"- **Закрыто в PLAN.md:** {closed_plan or 'нет'}")
+        entry_lines.append(f"- **Закрыто в PLAN.md:** {eff_closed_plan or 'нет'}")
         entry_lines.append(f"- **Урок / решение для базы:** {kb or 'нет'}")
 
     block = "\n".join(entry_lines) + "\n"
@@ -2980,11 +2564,10 @@ def cmd_decide(
 
     eff_lang = ctx.trk_lang()
     if not ctx.decisions.is_file():
-        tpl = ctx.assets_dir / "DECISIONS.template.md"
+        tpl = ctx.template_path("DECISIONS.template.md", lang=eff_lang)
         nm = ctx.get_conf("project") or ctx.root.name
         if tpl.is_file():
-            ph_name = "<project name>" if eff_lang == "en" else "<название проекта>"
-            write_text_atomic(ctx.decisions, read_text(tpl).replace(ph_name, nm))
+            write_text_atomic(ctx.decisions, read_text(tpl).replace("<project name>", nm).replace("<название проекта>", nm))
         else:
             hdr = (
                 f"# DECISIONS — {nm}\n\n---\n\n"
@@ -3175,11 +2758,10 @@ def cmd_lesson(
 
     eff_lang = ctx.trk_lang()
     if not ctx.lessons.is_file():
-        tpl = ctx.assets_dir / "LESSONS.template.md"
+        tpl = ctx.template_path("LESSONS.template.md", lang=eff_lang)
         nm = ctx.get_conf("project") or ctx.root.name
         if tpl.is_file():
-            ph_name = "<project name>" if eff_lang == "en" else "<название проекта>"
-            write_text_atomic(ctx.lessons, read_text(tpl).replace(ph_name, nm))
+            write_text_atomic(ctx.lessons, read_text(tpl).replace("<project name>", nm).replace("<название проекта>", nm))
         else:
             write_text_atomic(ctx.lessons, f"# LESSONS — {nm}\n\n---\n")
 
@@ -3251,11 +2833,10 @@ def cmd_pattern(
 
     eff_lang = ctx.trk_lang()
     if not ctx.patterns.is_file():
-        tpl = ctx.assets_dir / "PATTERNS.template.md"
+        tpl = ctx.template_path("PATTERNS.template.md", lang=eff_lang)
         nm = ctx.get_conf("project") or ctx.root.name
         if tpl.is_file():
-            ph_name = "<project name>" if eff_lang == "en" else "<название проекта>"
-            write_text_atomic(ctx.patterns, read_text(tpl).replace(ph_name, nm))
+            write_text_atomic(ctx.patterns, read_text(tpl).replace("<project name>", nm).replace("<название проекта>", nm))
         else:
             write_text_atomic(ctx.patterns, f"# PATTERNS — {nm}\n\n---\n")
 
@@ -3378,7 +2959,7 @@ def cmd_close(
 
     # If --commit requested, verify no extraneous staged files BEFORE mutating files!
     gmode = ctx.git_mode()
-    if commit and gmode == "tracked":
+    if commit and gmode in ("tracked", "team-github"):
         gtop = ctx.git_toplevel() or ctx.root
         sdd_prefix = ctx.sdd_rel_in_git()
         staged = [
@@ -3408,7 +2989,7 @@ def cmd_close(
         row_re = re.compile(rf"^\|\s*{re.escape(stage_id)}\.")
         for i, line in enumerate(lines):
             if row_re.match(line):
-                cols = [c.strip() for c in line.strip().strip("|").split("|")]
+                cols = _split_md_row(line)
                 while len(cols) < 6:
                     cols.append("")
                 cols[1] = done_word
@@ -3416,7 +2997,7 @@ def cmd_close(
                     cols[2] = td
                 cols[3] = td
                 cols[4] = f"`stages/{sum_path.name}`"
-                lines[i] = "| " + " | ".join(cols) + " |"
+                lines[i] = "| " + " | ".join(_escape_md_cell(c) for c in cols) + " |"
             elif line.startswith("**Обновлено:**"):
                 lines[i] = f"**Обновлено:** {td}"
             elif line.startswith("**Updated:**"):
@@ -3429,16 +3010,22 @@ def cmd_close(
     if pruned:
         print(f"Очищено старых бэкапов в .bak/: {pruned} (оставлены последние 5).")
 
+    if commit and gmode in ("tracked", "team-github"):
+        gtop = ctx.git_toplevel() or ctx.root
+        sdd_dir = ctx.sdd_rel_in_git().rstrip("/")
+        ctx.run_git_at(gtop, "add", sdd_dir)
+        st_sdd = (ctx.run_git_at(gtop, "diff", "--cached", "--name-only") or "").strip()
+        if st_sdd:
+            res_c = ctx.run_git_at(gtop, "commit", "-m", f"chore(sdd): close stage {stage_id} ({slug})")
+            if res_c is None:
+                die(f"Отказ --commit: не удалось выполнить `git commit` для {sdd_dir}/.")
+            head7 = (ctx.run_git_at(gtop, "rev-parse", "--short=7", "HEAD") or "").strip()
+            print(f"Закрытие закоммичено ({head7}): chore(sdd): close stage {stage_id} ({slug}).")
+    elif commit and gmode in ("local-only", "none"):
+        print(f"Режим git_mode={gmode}: флаг --commit пропущен (трекинг не версионируется в Git).")
+
     if gmode == "tracked" and not no_tag and ctx.git_toplevel() == ctx.root:
         if commit:
-            ctx.run_git("add", "docs/sdd-power")
-            st_sdd = (ctx.run_git("diff", "--cached", "--name-only") or "").strip()
-            if st_sdd:
-                res_c = ctx.run_git("commit", "-m", f"chore(sdd): close stage {stage_id} ({slug})")
-                if res_c is None:
-                    die("Отказ --commit: не удалось выполнить `git commit` для docs/sdd-power/.")
-                head7 = (ctx.run_git("rev-parse", "--short=7", "HEAD") or "").strip()
-                print(f"Закрытие закоммичено ({head7}): chore(sdd): close stage {stage_id} ({slug}).")
             cmd_tag(ctx, stage_id, force=force)
         else:
             print(
@@ -3541,11 +3128,10 @@ def cmd_doctor(ctx: SddContext, fix: bool = False) -> None:
         issues.append("DECISIONS.md: файл отсутствует")
         if fix:
             eff_lang = ctx.trk_lang()
-            tpl = ctx.assets_dir / "DECISIONS.template.md"
+            tpl = ctx.template_path("DECISIONS.template.md", lang=eff_lang)
             nm = ctx.get_conf("project") or ctx.root.name
             if tpl.is_file():
-                ph_name = "<project name>" if eff_lang == "en" else "<название проекта>"
-                write_text_atomic(ctx.decisions, read_text(tpl).replace(ph_name, nm))
+                write_text_atomic(ctx.decisions, read_text(tpl).replace("<project name>", nm).replace("<название проекта>", nm))
             else:
                 hdr = (
                     f"# DECISIONS — {nm}\n\n---\n\n"
@@ -3688,7 +3274,7 @@ def cmd_compact(ctx: SddContext, keep: int = 50, days: int = 60, dry_run: bool =
                     hdr_seen = True
                 new_p_lines.append(line)
                 continue
-            cols = [c.strip() for c in line.strip().strip("|").split("|")]
+            cols = _split_md_row(line)
             st = cols[-1] if cols else ""
             is_resolved = False
             if re.match(r"^(?:Открытые вопросы|Open questions)", sec) and re.search(
@@ -3768,11 +3354,19 @@ def cmd_library(ctx: SddContext, stack_arg: str = "") -> None:
 
 def cmd_promote(ctx: SddContext, kind: str, text: str, stack_arg: str = "") -> None:
     st_list = [stack_arg] if stack_arg else ctx.stacks()
-    st = st_list[0] if st_list else "_common"
+    st_raw = st_list[0] if st_list else "_common"
+    if ".." in st_raw or "/" in st_raw or "\\" in st_raw:
+        die(f"недопустимое имя стека --stack: {st_raw!r}")
+    st = re.sub(r"[^A-Za-z0-9_.-]+", "_", st_raw).strip(".")
+    if not st:
+        die(f"недопустимое имя стека --stack: {st_raw!r}")
+    eff_lang = ctx.trk_lang()
     if kind == "lesson":
-        sec = "## Ошибки, которые не повторяем"
+        sec_candidates = ("## Ошибки, которые не повторяем", "## Mistakes not to repeat", "## Lessons")
+        default_sec = "## Mistakes not to repeat" if eff_lang == "en" else "## Ошибки, которые не повторяем"
     elif kind == "pattern":
-        sec = "## Проверенные решения"
+        sec_candidates = ("## Проверенные решения", "## Verified solutions", "## Patterns")
+        default_sec = "## Verified solutions" if eff_lang == "en" else "## Проверенные решения"
     else:
         die("нужно --kind lesson|pattern")
     if not text:
@@ -3780,538 +3374,121 @@ def cmd_promote(ctx: SddContext, kind: str, text: str, stack_arg: str = "") -> N
     lf = ctx.lib_root / st / "INDEX.md"
     lf.parent.mkdir(parents=True, exist_ok=True)
     if not lf.is_file():
-        write_text_atomic(
-            lf,
-            f"# Библиотека sdd-power — {st}\n\n"
-            "Общее для проектов этого стека: одна строка на запись, источник в конце.\n"
-            "Читается сводкой brief. Бюджет — 40 строк на раздел.\n\n---\n\n"
-            "## Ошибки, которые не повторяем\n\n## Проверенные решения\n",
-        )
+        if eff_lang == "en":
+            write_text_atomic(
+                lf,
+                f"# sdd-power library — {st}\n\n"
+                "Shared across projects on this stack: one line per entry, source at the end.\n"
+                "Read by brief. Budget — 40 lines per section.\n\n---\n\n"
+                "## Mistakes not to repeat\n\n## Verified solutions\n",
+            )
+        else:
+            write_text_atomic(
+                lf,
+                f"# Библиотека sdd-power — {st}\n\n"
+                "Общее для проектов этого стека: одна строка на запись, источник в конце.\n"
+                "Читается сводкой brief. Бюджет — 40 строк на раздел.\n\n---\n\n"
+                "## Ошибки, которые не повторяем\n\n## Проверенные решения\n",
+            )
     old = read_text(lf)
     if f"- {text} —" in old:
         print(f"Уже есть в библиотеке ({st}): {text}")
         return
     proj = ctx.get_conf("project") or ctx.root.name
     new_line = f"- {text} — {proj}, {today_str()}"
+    cand_lower = {c.lower() for c in sec_candidates}
     out_lines: list[str] = []
+    matched_sec = ""
     for line in old.splitlines():
         out_lines.append(line)
-        if line == sec:
+        if not matched_sec and line.strip().lower() in cand_lower:
             out_lines.append(new_line)
+            matched_sec = line.strip()
+    if not matched_sec:
+        matched_sec = default_sec
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.extend([matched_sec, new_line])
     write_text_atomic(lf, "\n".join(out_lines) + "\n")
-    # Count items in section
+    # Count items in matched section
     in_s = False
     cnt = 0
     for line in out_lines:
-        if line == sec:
+        if line.strip().lower() == matched_sec.lower():
             in_s = True
             continue
         if in_s and line.startswith("## "):
             in_s = False
         if in_s and line.startswith("- "):
             cnt += 1
-    print(f"Добавлено в {lf} ({sec}: {cnt})")
+    print(f"Добавлено в {lf} ({matched_sec}: {cnt})")
     if cnt > 40:
         print(f"ПРЕДУПРЕЖДЕНИЕ: в разделе {cnt} записей при бюджете 40 — консолидируй.")
 
 
-# ---------------------------------------------------------------------------
-# Cross-IDE global hooks management (Antigravity / Claude Code / Codex)
-# ---------------------------------------------------------------------------
-
-
-def _claude_home() -> Path:
-    env_dir = os.environ.get("SDD_CLAUDE_HOME", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    return Path.home() / ".claude"
-
-
-def _codex_home() -> Path:
-    env_dir = os.environ.get("SDD_CODEX_HOME", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    return Path.home() / ".codex"
-
-
-def _antigravity_plugin_dir() -> Path:
-    env_dir = os.environ.get("SDD_AG_PLUGIN_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    return Path.home() / ".gemini" / "config" / "plugins" / "sdd-power"
-
-
-def _is_sdd_hook_cmd(cmd: str) -> bool:
-    c = (cmd or "").lower()
-    return (
-        "sdd-power" in c
-        or "commit-guard.sh" in c
-        or "hooks_core/adapters/" in c
-        or "hooks_core\\adapters\\" in c
-    )
-
-
-def _entry_has_sdd_hook(entry: object) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    if _is_sdd_hook_cmd(str(entry.get("command") or "")):
-        return True
-    for h in entry.get("hooks") or []:
-        if isinstance(h, dict) and _is_sdd_hook_cmd(str(h.get("command") or "")):
-            return True
-    return False
-
-
-def _read_json_dict(path: Path) -> tuple[dict | None, str]:
-    if not path.is_file():
-        return {}, ""
-    try:
-        raw = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
-        data = json.loads(raw) if raw.strip() else {}
-        if not isinstance(data, dict):
-            return None, f"{path}: корневой JSON не является объектом"
-        return data, ""
-    except Exception as exc:
-        return None, f"{path}: ошибка разбора JSON ({exc})"
-
-
-def _backup_json_file(path: Path) -> Path | None:
-    if not path.is_file():
-        return None
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    bak = path.with_name(f"{path.name}.bak-sdd-{stamp}")
-    idx = 1
-    while bak.exists():
-        bak = path.with_name(f"{path.name}.bak-sdd-{stamp}-{idx}")
-        idx += 1
-    shutil.copy2(path, bak)
-    return bak
-
-
-def _atomic_write_json(path: Path, data: dict) -> None:
-    serialized = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    # Validate round-trip before replacing user config
-    json.loads(serialized)
-    write_text_atomic(path, serialized)
-
-
-def _configured_events_in_hooks_file(path: Path) -> set[str]:
-    data, err = _read_json_dict(path)
-    if err or not data:
-        return set()
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        return set()
-    found: set[str] = set()
-    for ev, lst in hooks.items():
-        if isinstance(lst, list) and any(_entry_has_sdd_hook(item) for item in lst):
-            found.add(ev)
-    return found
-
-
-def _claude_global_hooks_installed() -> bool:
-    evs = _configured_events_in_hooks_file(_claude_home() / "settings.json")
-    return {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"}.issubset(evs)
-
-
-def _codex_global_hooks_installed() -> bool:
-    evs = _configured_events_in_hooks_file(_codex_home() / "hooks.json")
-    return {"SessionStart", "UserPromptSubmit", "Stop"}.issubset(evs)
-
-
-def _resolve_adapter_script(ctx: SddContext, ide: str) -> Path:
-    if ide == "claude":
-        cand = _claude_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "claude_code.py"
-        if cand.is_file():
-            return cand
-        return ctx.script_dir / "hooks_core" / "adapters" / "claude_code.py"
-    cand = _codex_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "codex.py"
-    if cand.is_file():
-        return cand
-    return ctx.script_dir / "hooks_core" / "adapters" / "codex.py"
-
-
-def _upsert_hook_event(hooks_dict: dict, event: str, matcher: str | None, cmd: str, timeout: int) -> str:
-    lst = hooks_dict.setdefault(event, [])
-    if not isinstance(lst, list):
-        lst = []
-        hooks_dict[event] = lst
-    for item in lst:
-        if not isinstance(item, dict):
-            continue
-        if matcher and item.get("matcher") != matcher and not _entry_has_sdd_hook(item):
-            continue
-        for h in item.get("hooks") or []:
-            if isinstance(h, dict) and _is_sdd_hook_cmd(str(h.get("command") or "")):
-                h.update({"type": "command", "command": cmd, "timeout": timeout})
-                if matcher:
-                    item["matcher"] = matcher
-                return "обновлён"
-    entry: dict = {"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]}
-    if matcher:
-        entry = {"matcher": matcher, **entry}
-    lst.append(entry)
-    return "добавлен"
-
-
-def _strip_sdd_hooks(data: dict) -> int:
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        return 0
-    removed = 0
-    for ev in list(hooks.keys()):
-        lst = hooks.get(ev)
-        if not isinstance(lst, list):
-            continue
-        new_lst: list = []
-        for item in lst:
-            if not isinstance(item, dict):
-                new_lst.append(item)
-                continue
-            sub = item.get("hooks")
-            if isinstance(sub, list):
-                kept_sub = [h for h in sub if not (isinstance(h, dict) and _is_sdd_hook_cmd(str(h.get("command") or "")))]
-                removed += len(sub) - len(kept_sub)
-                if kept_sub:
-                    new_item = dict(item)
-                    new_item["hooks"] = kept_sub
-                    new_lst.append(new_item)
-            elif _entry_has_sdd_hook(item):
-                removed += 1
-            else:
-                new_lst.append(item)
-        if new_lst:
-            hooks[ev] = new_lst
-        else:
-            del hooks[ev]
-    if not hooks:
-        data.pop("hooks", None)
-    return removed
-
-
-def _install_claude_global_hooks(ctx: SddContext) -> None:
-    cfg_path = _claude_home() / "settings.json"
-    adapter = _resolve_adapter_script(ctx, "claude")
-    if not adapter.is_file():
-        die(f"Не найден адаптер Claude Code: {adapter} (сначала выполни sync_install.py)")
-    data, err = _read_json_dict(cfg_path)
-    if err or data is None:
-        die(f"Отказ: {err} — файл не изменён.")
-    bak = _backup_json_file(cfg_path)
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        die(f"Отказ: поле 'hooks' в {cfg_path} не является объектом.")
-
-    base = f'python -X utf8 "{adapter.resolve().as_posix()}"'
-    specs = [
-        ("SessionStart", None, f"{base} session-start", 20),
-        ("UserPromptSubmit", None, f"{base} user-prompt", 15),
-        ("PostToolUse", "Bash", f"{base} post-bash", 15),
-        ("Stop", None, f"{base} stop", 15),
-    ]
-    results = [(ev, _upsert_hook_event(hooks, ev, m, cmd, t)) for ev, m, cmd, t in specs]
-    _atomic_write_json(cfg_path, data)
-    print(f"Claude Code глобальные хуки установлены в {cfg_path}:")
-    if bak:
-        print(f"  бэкап: {bak.name}")
-    for ev, st_lbl in results:
-        print(f"  - {ev}: {st_lbl}")
-
-
-def _uninstall_claude_global_hooks() -> None:
-    cfg_path = _claude_home() / "settings.json"
-    if not cfg_path.is_file():
-        print(f"Claude Code: {cfg_path} не найден — удалять нечего.")
-        return
-    data, err = _read_json_dict(cfg_path)
-    if err or data is None:
-        die(f"Отказ: {err} — файл не изменён.")
-    bak = _backup_json_file(cfg_path)
-    removed = _strip_sdd_hooks(data)
-    if removed == 0:
-        if bak and bak.is_file():
-            bak.unlink()
-        print(f"Claude Code: записей sdd-power в {cfg_path} не найдено.")
-        return
-    _atomic_write_json(cfg_path, data)
-    print(f"Claude Code: удалено записей sdd-power — {removed} из {cfg_path} (бэкап: {bak.name if bak else 'нет'}).")
-
-
-def _install_codex_global_hooks(ctx: SddContext) -> None:
-    cfg_path = _codex_home() / "hooks.json"
-    adapter = _resolve_adapter_script(ctx, "codex")
-    if not adapter.is_file():
-        die(f"Не найден адаптер Codex: {adapter} (сначала выполни sync_install.py)")
-    data, err = _read_json_dict(cfg_path)
-    if err or data is None:
-        die(f"Отказ: {err} — файл не изменён.")
-    bak = _backup_json_file(cfg_path)
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        die(f"Отказ: поле 'hooks' в {cfg_path} не является объектом.")
-
-    base = f'python -X utf8 "{adapter.resolve().as_posix()}"'
-    specs = [
-        ("SessionStart", None, f"{base} session-start", 20),
-        ("UserPromptSubmit", None, f"{base} user-prompt", 15),
-        ("Stop", None, f"{base} stop", 15),
-    ]
-    results = [(ev, _upsert_hook_event(hooks, ev, m, cmd, t)) for ev, m, cmd, t in specs]
-    _atomic_write_json(cfg_path, data)
-    print(f"Codex глобальные хуки установлены в {cfg_path}:")
-    if bak:
-        print(f"  бэкап: {bak.name}")
-    for ev, st_lbl in results:
-        print(f"  - {ev}: {st_lbl}")
-    print("  Важно: при первом запуске Codex подтверди доверие (trust) к ~/.codex/hooks.json в меню `/hooks`.")
-
-
-def _uninstall_codex_global_hooks() -> None:
-    cfg_path = _codex_home() / "hooks.json"
-    if not cfg_path.is_file():
-        print(f"Codex: {cfg_path} не найден — удалять нечего.")
-        return
-    data, err = _read_json_dict(cfg_path)
-    if err or data is None:
-        die(f"Отказ: {err} — файл не изменён.")
-    bak = _backup_json_file(cfg_path)
-    removed = _strip_sdd_hooks(data)
-    if removed == 0:
-        if bak and bak.is_file():
-            bak.unlink()
-        print(f"Codex: записей sdd-power в {cfg_path} не найдено.")
-        return
-    _atomic_write_json(cfg_path, data)
-    print(f"Codex: удалено записей sdd-power — {removed} из {cfg_path} (бэкап: {bak.name if bak else 'нет'}).")
-
-
-def _cleanup_project_hooks(ctx: SddContext) -> None:
-    print(f"== Очистка устаревшего вендоринга sdd-power: {ctx.root}")
-    changed = False
-
-    vend_dir = ctx.root / ".claude" / "sdd-power"
-    if vend_dir.is_dir():
-        shutil.rmtree(vend_dir)
-        print("  удалён каталог: .claude/sdd-power/")
-        changed = True
-
-    proj_settings = ctx.root / ".claude" / "settings.json"
-    if proj_settings.is_file():
-        data, err = _read_json_dict(proj_settings)
-        if err or data is None:
-            die(f"Отказ: {err} — .claude/settings.json не изменён.")
-        removed = _strip_sdd_hooks(data)
-        if removed > 0:
-            _atomic_write_json(proj_settings, data)
-            print(f"  очищено записей sdd-power в .claude/settings.json: {removed} (остальные настройки сохранены, валидный JSON)")
-            changed = True
-
-    if ctx.config.is_file() and ctx.get_conf("hooks") == "on" and _claude_global_hooks_installed():
-        ctx.set_conf("hooks", "global")
-        print("  docs/sdd-power/config.yml: hooks: on → global")
-        changed = True
-
-    if not changed:
-        print("  устаревших проектных хуков или вендоринга не обнаружено.")
-
-
-def _print_hooks_status(ctx: SddContext) -> None:
-    print(f"== sdd-power hooks status (v{SDD_VERSION})")
-    # 1. Antigravity
-    ag_dir = _antigravity_plugin_dir()
-    ag_json = ag_dir / "hooks.json"
-    ag_core = ag_dir / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "antigravity.py"
-    if ag_json.is_file():
-        ag_txt = read_text(ag_json)
-        ag_evs = [ev for ev in ("SessionStart", "PreInvocation", "Stop") if f'"{ev}"' in ag_txt]
-        core_tag = "hooks_core" if ag_core.is_file() else "legacy"
-        ag_state = f"ACTIVE ({', '.join(ag_evs)}; {core_tag})"
-    else:
-        ag_state = "NOT INSTALLED (нет плагина ~/.gemini/config/plugins/sdd-power/hooks.json)"
-
-    # 2. Claude Code
-    cl_json = _claude_home() / "settings.json"
-    cl_evs = sorted(_configured_events_in_hooks_file(cl_json))
-    cl_adapter = _claude_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "claude_code.py"
-    if cl_evs:
-        miss = [e for e in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop") if e not in cl_evs]
-        if not miss:
-            cl_state = f"ACTIVE ({', '.join(cl_evs)}; {'adapter OK' if cl_adapter.is_file() else 'adapter via repo'})"
-        else:
-            cl_state = f"PARTIAL ({', '.join(cl_evs)}; не хватает: {', '.join(miss)})"
-    else:
-        cl_state = "NOT INSTALLED → `sdd.py hooks install --ide claude`"
-
-    # 3. Codex
-    cx_json = _codex_home() / "hooks.json"
-    cx_evs = sorted(_configured_events_in_hooks_file(cx_json))
-    cx_adapter = _codex_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "codex.py"
-    if cx_evs:
-        miss = [e for e in ("SessionStart", "UserPromptSubmit", "Stop") if e not in cx_evs]
-        if not miss:
-            cx_state = f"ACTIVE ({', '.join(cx_evs)}; {'adapter OK' if cx_adapter.is_file() else 'adapter via repo'})"
-        else:
-            cx_state = f"PARTIAL ({', '.join(cx_evs)}; не хватает: {', '.join(miss)})"
-    else:
-        cx_state = "NOT INSTALLED → `sdd.py hooks install --ide codex`"
-
-    print(f"  Antigravity : {ag_state}")
-    print(f"  Claude Code : {cl_state}")
-    print(f"  Codex       : {cx_state}")
-
-    # Project-level duplicate / vendoring check
-    dups: list[str] = []
-    if (ctx.root / ".claude" / "sdd-power").is_dir():
-        dups.append(".claude/sdd-power/ (вендорная копия)")
-    proj_cl_evs = sorted(_configured_events_in_hooks_file(ctx.root / ".claude" / "settings.json"))
-    if proj_cl_evs:
-        dups.append(f".claude/settings.json ({', '.join(proj_cl_evs)})")
-    proj_ag = ctx.root / ".agents" / "hooks.json"
-    if proj_ag.is_file() and re.search(r'"sdd-power[^"]*"', read_text(proj_ag)):
-        dups.append(".agents/hooks.json (дубль Antigravity)")
-    print(f"  Проект ({ctx.root.name}): " + (", ".join(dups) + " → `sdd.py hooks cleanup-project`" if dups else "чисто (0 локальных дублей)"))
-
-
-def cmd_hooks(ctx: SddContext, action: str, ide: str = "") -> None:
-    act = (action or "status").strip().lower()
-    if act == "status":
-        _print_hooks_status(ctx)
-        return
-    if act == "cleanup-project":
-        _cleanup_project_hooks(ctx)
-        return
-    if act in ("install", "uninstall"):
-        target = (ide or "").strip().lower()
-        if target not in ("claude", "codex", "all"):
-            die("нужно: sdd.py hooks install|uninstall --ide claude|codex|all")
-        if act == "install":
-            if target in ("claude", "all"):
-                _install_claude_global_hooks(ctx)
-            if target in ("codex", "all"):
-                _install_codex_global_hooks(ctx)
-        else:
-            if target in ("claude", "all"):
-                _uninstall_claude_global_hooks()
-            if target in ("codex", "all"):
-                _uninstall_codex_global_hooks()
-        return
-    die("неизвестное действие для hooks: допустимо status | install | uninstall | cleanup-project")
-
-
-def install_claude_hooks(ctx: SddContext, vendored: bool = False) -> None:
-    if not vendored and _claude_global_hooks_installed():
-        print(
-            "  глобальные хуки Claude Code уже активны (~/.claude/settings.json: "
-            "SessionStart + UserPromptSubmit + PostToolUse + Stop) — вендоринг в .claude/sdd-power/ не требуется."
-        )
-        print("  (для принудительного проектного вендоринга в чужом CI-окружении передай `--vendored`)")
-        ctx.set_conf("hooks", "global")
-        return
-
-    dst = ctx.root / ".claude" / "sdd-power" / "scripts"
-    (dst / "hooks").mkdir(parents=True, exist_ok=True)
-    for fn in ("sdd.py", "sdd.sh", "common.awk", "validate.awk", "next.awk", "brief.awk"):
-        src = ctx.script_dir / fn
-        if src.is_file():
-            shutil.copy2(src, dst / fn)
-    cg_src = ctx.script_dir / "hooks" / "commit-guard.sh"
-    if cg_src.is_file():
-        shutil.copy2(cg_src, dst / "hooks" / "commit-guard.sh")
-    print("  скрипты скопированы в .claude/sdd-power/scripts (v5: sdd.py + fallback sdd.sh)")
-
-    settings = ctx.root / ".claude" / "settings.json"
-    c1 = (
-        'python "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/sdd.py" brief --hook --root "$CLAUDE_PROJECT_DIR" '
-        '|| bash "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/sdd.sh" brief --hook --root "$CLAUDE_PROJECT_DIR" '
-        '|| echo "sdd-power: сводка НЕ построена (код $?) — трекинг в проекте есть; запусти sdd.py brief вручную до работы"'
-    )
-    c2 = 'bash "$CLAUDE_PROJECT_DIR/.claude/sdd-power/scripts/hooks/commit-guard.sh"'
-    try:
-        data = json.loads(read_text(settings)) if settings.is_file() else {}
-    except Exception as e:
-        print(f"  ОШИБКА: .claude/settings.json не разобран ({e}) — хуки не установлены")
-        return
-    hooks = data.setdefault("hooks", {})
-
-    def ensure(event: str, matcher: str | None, cmd: str) -> str:
-        lst = hooks.setdefault(event, [])
-        for m in lst:
-            for h in m.get("hooks", []):
-                if "sdd-power" in h.get("command", ""):
-                    h.update({"type": "command", "command": cmd, "timeout": 30})
-                    return "обновлён"
-        entry: dict = {"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}
-        if matcher:
-            entry = {"matcher": matcher, **entry}
-        lst.append(entry)
-        return "добавлен"
-
-    r1 = ensure("SessionStart", None, c1)
-    r2 = ensure("PostToolUse", "Bash", c2) if ctx.git_mode() != "none" else None
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(settings, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    print(f"  хук SessionStart (сводка brief): {r1}")
-    if r2:
-        print(f"  хук PostToolUse/Bash (запись WORKLOG после коммита): {r2}")
-    else:
-        print("  git_mode=none — хук на коммит не ставится, только сводка SessionStart")
-    ctx.set_conf("hooks", "on")
-
-
 def docs_candidates(ctx: SddContext) -> list[str]:
-    skip_dirs = {"node_modules", ".git", ".claude", ".agents", ".gemini", ".venv", "venv", "__pycache__"}
+    skip_dirs = {"node_modules", ".git", ".claude", ".agents", ".gemini", ".venv", "venv", "__pycache__", "dist", "build", ".next"}
     skip_names = {"claude.md", "agents.md", "gemini.md"}
     cands: list[tuple[int, str]] = []
-    for p in ctx.root.rglob("*"):
-        if not p.is_file():
+    root_str = str(ctx.root)
+    for dirpath, dirnames, filenames in os.walk(root_str):
+        rel_dir = Path(dirpath).relative_to(ctx.root)
+        depth = len(rel_dir.parts)
+        # Prune excluded directories AND anything deeper than depth 2 (files at max depth 3)
+        if depth >= 2:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if d not in skip_dirs and not (rel_dir.as_posix() == "docs" and d == "sdd-power")
+            ]
+        if rel_dir.as_posix().startswith("docs/sdd-power"):
             continue
-        rel = p.relative_to(ctx.root)
-        if len(rel.parts) > 3:
-            continue
-        if any(part in skip_dirs for part in rel.parts):
-            continue
-        rel_s = rel.as_posix()
-        if rel_s.startswith("docs/sdd-power/"):
-            continue
-        low = p.name.lower()
-        if low in skip_names or low.startswith(("changelog", "license")):
-            continue
-        if p.suffix.lower() not in (".md", ".txt"):
-            continue
-        prio = 0 if rel.parts[0].lower() in ("docs", "doc", "documentation", "spec", "specs") else 1
-        cands.append((prio, rel_s))
+        for fname in filenames:
+            low = fname.lower()
+            if low in skip_names or low.startswith(("changelog", "license")):
+                continue
+            if not low.endswith((".md", ".txt")):
+                continue
+            rel = rel_dir / fname
+            rel_s = rel.as_posix()
+            if rel_s.startswith("docs/sdd-power/"):
+                continue
+            prio = 0 if rel.parts[0].lower() in ("docs", "doc", "documentation", "spec", "specs") else 1
+            cands.append((prio, rel_s))
     cands.sort()
     return [r for _, r in cands[:15]]
 
 
 def _detect_live_code_stats(ctx: SddContext) -> tuple[int, int, list[str]]:
-    """Return (commit_count, code_file_count, top_dirs) for --adopt detection."""
+    """Return (commit_count, code_file_count, top_dirs) for --adopt detection (with dir pruning)."""
     commit_cnt = 0
     if ctx.is_git():
         raw_cnt = (ctx.run_git("rev-list", "--count", "HEAD") or "").strip()
         if raw_cnt.isdigit():
             commit_cnt = int(raw_cnt)
-    skip_dirs = {"node_modules", ".git", ".claude", ".agents", ".gemini", ".venv", "venv", "__pycache__", "dist", "build", ".next"}
+    skip_dirs = {"node_modules", ".git", ".claude", ".agents", ".gemini", ".venv", "venv", "__pycache__", "dist", "build", ".next", "target", "vendor"}
     code_exts = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".php", ".rb", ".java", ".kt", ".cs", ".c", ".cpp", ".h", ".vue", ".svelte", ".sql", ".sh"}
     code_cnt = 0
     top_dirs: set[str] = set()
-    for p in ctx.root.rglob("*"):
-        if not p.is_file():
+    for dirpath, dirnames, filenames in os.walk(str(ctx.root)):
+        rel_dir = Path(dirpath).relative_to(ctx.root)
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in skip_dirs and not (rel_dir.as_posix() == "docs" and d == "sdd-power")
+        ]
+        if rel_dir.as_posix().startswith("docs/sdd-power"):
             continue
-        try:
-            rel = p.relative_to(ctx.root)
-        except Exception:
-            continue
-        if any(part in skip_dirs for part in rel.parts):
-            continue
-        if rel.as_posix().startswith("docs/sdd-power/"):
-            continue
-        if p.suffix.lower() in code_exts:
-            code_cnt += 1
-            if len(rel.parts) > 1:
-                top_dirs.add(rel.parts[0])
-        if code_cnt >= 50 and len(top_dirs) >= 8:
-            break
+        for fname in filenames:
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in code_exts:
+                code_cnt += 1
+                if rel_dir.parts:
+                    top_dirs.add(rel_dir.parts[0])
+                if code_cnt >= 50 and len(top_dirs) >= 8:
+                    return commit_cnt, code_cnt, sorted(top_dirs)[:10]
     return commit_cnt, code_cnt, sorted(top_dirs)[:10]
 
 
@@ -4691,9 +3868,20 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
         "--fix": "fix",
         "--json-stdin": "json_stdin",
     }
+    # Expand --flag=value tokens cleanly for value flags (and --docs/--keep/--days)
+    norm_argv: list[str] = [argv[0]]
+    all_val_names = set(val_flags.keys()) | {"--docs", "--keep", "--days"}
+    for tok in argv[1:]:
+        if tok.startswith("--") and "=" in tok:
+            k_part, v_part = tok.split("=", 1)
+            if k_part in all_val_names:
+                norm_argv.extend([k_part, v_part])
+                continue
+        norm_argv.append(tok)
+
     i = 1
-    while i < len(argv):
-        a = argv[i]
+    while i < len(norm_argv):
+        a = norm_argv[i]
         if a in ("-h", "--help"):
             return "help", opts, pos
         if cmd == "close" and a == "--commit":
@@ -4701,24 +3889,30 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
             i += 1
             continue
         if a in val_flags:
-            if i + 1 >= len(argv):
+            if i + 1 >= len(norm_argv):
                 die(f"флаг {a} требует значение. Справка: sdd.py --help")
-            opts[val_flags[a]] = argv[i + 1]
+            opts[val_flags[a]] = norm_argv[i + 1]
             i += 2
         elif a == "--docs":
-            if i + 1 >= len(argv):
+            if i + 1 >= len(norm_argv):
                 die("флаг --docs требует значение. Справка: sdd.py --help")
-            opts["docs"].append(argv[i + 1])
+            opts["docs"].append(norm_argv[i + 1])
             i += 2
         elif a == "--keep":
-            if i + 1 >= len(argv):
+            if i + 1 >= len(norm_argv):
                 die("флаг --keep требует число.")
-            opts["keep"] = int(argv[i + 1])
+            try:
+                opts["keep"] = int(norm_argv[i + 1])
+            except ValueError:
+                die(f"флаг --keep требует целое число, получено: {norm_argv[i + 1]!r}")
             i += 2
         elif a == "--days":
-            if i + 1 >= len(argv):
+            if i + 1 >= len(norm_argv):
                 die("флаг --days требует число.")
-            opts["days"] = int(argv[i + 1])
+            try:
+                opts["days"] = int(norm_argv[i + 1])
+            except ValueError:
+                die(f"флаг --days требует целое число, получено: {norm_argv[i + 1]!r}")
             i += 2
         elif a in bool_flags:
             opts[bool_flags[a]] = True

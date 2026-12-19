@@ -60,6 +60,8 @@ def sync_repo(repo_root: Path, project_dirs: list[Path], install_hooks_ide: str 
         n_ag += 1
         for sub in ("assets", "references", "scripts"):
             n_ag += copy_tree_clean(repo_root / sub, ag_skill / sub)
+        if (repo_root / "en" / "assets").is_dir():
+            n_ag += copy_tree_clean(repo_root / "en" / "assets", ag_skill / "assets" / "en")
         print(f"Antigravity plugin ({ag_dst}): synced {n_ag} files")
 
     # 3. Sync Claude Code skill (~/.claude/skills/sdd-power)
@@ -71,6 +73,8 @@ def sync_repo(repo_root: Path, project_dirs: list[Path], install_hooks_ide: str 
         for sub in ("assets", "references", "scripts", "tests"):
             if (repo_root / sub).is_dir():
                 n_cl += copy_tree_clean(repo_root / sub, cl_dst / sub)
+        if (repo_root / "en" / "assets").is_dir():
+            n_cl += copy_tree_clean(repo_root / "en" / "assets", cl_dst / "assets" / "en")
         print(f"Claude Code skill ({cl_dst}): synced {n_cl} files")
 
     # 4. Sync Codex skill (~/.codex/skills/sdd-power)
@@ -82,6 +86,8 @@ def sync_repo(repo_root: Path, project_dirs: list[Path], install_hooks_ide: str 
         for sub in ("assets", "references", "scripts"):
             if (repo_root / sub).is_dir():
                 n_cx += copy_tree_clean(repo_root / sub, cx_dst / sub)
+        if (repo_root / "en" / "assets").is_dir():
+            n_cx += copy_tree_clean(repo_root / "en" / "assets", cx_dst / "assets" / "en")
         print(f"Codex skill ({cx_dst}): synced {n_cx} files")
 
     # 5. Optionally update vendored .claude/sdd-power/scripts/ in projects

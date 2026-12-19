@@ -2,15 +2,17 @@
 
 *[Русская версия](README.md)*
 
-A Claude Code skill: discipline for long-running development against existing project documentation — with persistent state tracking, a validator, bases of accumulated experience, and critical verification of the documentation itself.
+A skill for Antigravity, Claude Code, and Codex: discipline for long-running development against existing project documentation — with persistent state tracking, a locked decision ledger (`DECISIONS.md`), a validator, cross-IDE hooks, bases of accumulated experience, and critical verification of the documentation itself.
 
 It's for work that doesn't fit in a single session: the agent comes back to the project a week later with an empty context and has to understand within a minute what's done, what's left, why a particular decision was made, and which rakes have already been stepped on here.
 
-**Version 5.3** — **100% cross-IDE global Python hooks parity** (`scripts/hooks_core/` for Antigravity, Claude Code, and Codex Desktop 0.179+: `SessionStart` + `/compact`, bidirectional cross-IDE parallel-session drift detection, and `commit_guard` with zero project vendoring), `sdd.py hooks status|install|uninstall|cleanup-project`, and **token-overhead optimization** (built-in auto-validation in `log`/`decide`, tighter `brief --hook` caps `10 500`/`9 500`, empty-section omission). Built on v5.2 (`sdd.py`, `DECISIONS.md`, 4 `git_mode`s, read-only `brief`, two-phase `close`/`tag`, `--json-stdin`, `doctor`). See also the [demo project](examples/demo-project-en), [CI check](examples/ci), and [CHANGELOG.md](CHANGELOG.md).
+**Version 5.4** — modular shared core `scripts/sdd_core/` (single source of truth for `sdd.py` and `hooks_core/`), **bilingual EN/RU `hooks_core` messages**, reliable Cyrillic/non-ASCII nested subprojects (`-c core.quotepath=false`), clean merge-commit exemption and strict `local-only` matching in `commit_guard`, `setup --lang en` working from any global install, `close --commit` for `--no-tag`/`team-github`/nested subprojects, fast `setup` pruning `node_modules`/`.venv`, `--flag=value`, Windows CI matrix, and `DECISIONS.md` in both demo projects. Built on v5.3 (cross-IDE parity for Antigravity / Claude Code / Codex, `sdd.py hooks`, token optimization). See also the [demo project](examples/demo-project-en), [CI check](examples/ci), and [CHANGELOG.md](CHANGELOG.md).
 
-## The three problems it solves
+## The four problems it solves
 
 **State is lost between sessions.** The context resets. A week later neither the agent nor the human remembers where they stopped or why that approach was chosen. The cure is tracking files updated at the same moment as the code — not "later".
+
+**Decision drift and parallel-session overwrites.** When multiple sessions (even across different IDEs) touch the same repo, or a session compacts context via `/compact`, stale plans can revert already approved decisions. The cure is the append-only `DECISIONS.md` ledger (`locked` / `active` / `superseded`) paired with cross-IDE sync hooks (`PreInvocation` / `UserPromptSubmit`).
 
 **Blind trust in the documentation.** Documentation is written by people; it goes stale and contains errors. An agent that executes faulty docs literally produces bugs that are hard to explain afterwards. The cure is a verification protocol with an objective criterion: an error is only what can be proven by a code fragment, two contradicting paragraphs, or a runtime failure. "I would do it differently" is not an error and goes into "Improvement proposals".
 
@@ -95,7 +97,7 @@ Without bash the skill works in manual mode — SKILL.md holds the same steps as
 
 - This is a discipline, not an autopilot. The files are worth exactly as much as the honesty they're filled in with; an agent that marks `[x]` without verifying breaks the system faster than not having it.
 - The validator checks structure and consistency, not meaning. It catches a stage without a DoD and a checkmark without a worklog entry, but it can't tell an honest entry from an invented one.
-- The commit hook only sees commits made from Claude Code sessions. Work done by hand or in the IDE is caught not by the hook but by the digest — a list of commits with no journal entry.
+- The commit hook catches commits made from Antigravity, Claude Code, and Codex sessions (`Stop` / `PostToolUse/Bash`). Manual work done outside the IDE is caught by the `brief` digest — a list of commits with no journal entry.
 - It doesn't replace documentation and won't write it for you. With no coherent source of requirements there's nothing to build a plan on.
 - It doesn't settle architectural forks by itself. Questions whose answer changes the data model are escalated to the user before any code.
 - It's overkill for a one-off small fix in a single session — no need to deploy the ceremony.
@@ -142,35 +144,35 @@ Useful phrases: "check against the plan", "check the tracking", "record progress
 If development is already under way and there's no tracking, or it sits at old paths:
 
 ```bash
-bash ~/.claude/skills/sdd-power/scripts/sdd.sh setup --root /path/to/project --docs "docs/spec.md" --hooks
-bash ~/.claude/skills/sdd-power/scripts/sdd.sh validate --root /path/to/project
+python3 -X utf8 ~/.claude/skills/sdd-power/scripts/sdd.py setup --root /path/to/project --docs "docs/spec.md" --adopt --lang en
+python3 -X utf8 ~/.claude/skills/sdd-power/scripts/sdd.py validate --root /path/to/project
 ```
 
 `setup` is idempotent: it collects files from earlier versions of the skill, creates what's missing and clobbers nothing. On a real project `validate` usually finds genuine defects right away — a stage without a DoD, a closed task with no trace in the worklog.
 
 ## What filled-in tracking looks like
 
-[`examples/demo-project-en`](examples/demo-project-en) is a synthetic "Bookshelf" project (demo data, not anyone's real code) with a complete `docs/sdd-power/`: stage 1 closed with a summary and its task list moved, stage 2 in progress with `[x]`, `[~]` and `[ ]`, stage 3 in broad strokes, filled-in tables of discrepancies, questions, findings and observations, LESSONS with a "Reason" and PATTERNS with a "Sample" in the code. The Russian twin is [`examples/demo-project`](examples/demo-project).
+[`examples/demo-project-en`](examples/demo-project-en) is a synthetic "Bookshelf" project (demo data, not anyone's real code) with a complete `docs/sdd-power/`: stage 1 closed with a summary and its task list moved, stage 2 in progress with `[x]`, `[~]` and `[ ]`, stage 3 in broad strokes, `DECISIONS.md` with `locked`/`active` invariants, filled-in tables of discrepancies, questions, findings and observations, LESSONS with a "Reason" and PATTERNS with a "Sample" in the code. The Russian twin is [`examples/demo-project`](examples/demo-project).
 
 The example is useful two ways: read it before setting up tracking of your own, and run the validator on it to see what clean output looks like:
 
 ```bash
-bash scripts/sdd.sh validate --strict --root examples/demo-project-en
+python3 -X utf8 scripts/sdd.py validate --strict --root examples/demo-project-en
 ```
 
-Both demo projects are checked by this repository's CI, so the example never drifts from the scripts.
+Both demo projects are checked by this repository's CI (on both Linux and Windows), so the example never drifts from the scripts.
 
 ## Checking the tracking in CI
 
-`validate --strict` returns exit code 1 on errors — so it can be a pipeline step next to the tests: a PR with code and no trace in the tracking is visible immediately rather than a month later. Ready-made templates are in [`examples/ci/`](examples/ci): GitHub Actions, GitLab CI and a local pre-commit, with two ways to wire it up (copy `scripts/` into your repository, or clone the skill on the fly). The runner doesn't need the skill — five files from `scripts/` are enough.
+`sdd.py validate --strict` returns exit code 1 on errors — so it can be a pipeline step next to the tests: a PR with code and broken tracking is visible immediately rather than a month later. Ready-made templates are in [`examples/ci/`](examples/ci): GitHub Actions, GitLab CI and a local pre-commit, with two ways to wire it up (copy `scripts/sdd.py` + `scripts/sdd_core/` into your repository, or clone the skill on the fly). For Python-less environments, a legacy read-only POSIX fallback `scripts/sdd.sh` + `*.awk` (v4 subset) remains available.
 
-The step only makes sense if the tracking is versioned: with `setup --gitignore` there will be no files in CI.
+The step only makes sense if the tracking is versioned (`tracked` or `team-github`): with `local-only` / `--gitignore` there will be no files in CI.
 
 ## Languages
 
-The Russian version lives at the repository root, the English one in `en/`; each keeps its files in its own language, and the parsing is bilingual: `## Этап` and `## Stage`, `**DoD этапа:**` and `**Stage DoD:**`, `Основание`/`Basis`, `**Коммит:**`/`**Commit:**`, the statuses `в работе`/`in progress` — one codebase understands both. `setup` detects the project's language from the templates and records it in `config.yml` (`--lang ru|en` sets it explicitly); the markers the script writes into the files follow it: `— closed` instead of `— закрыт`, `## Stage composition`, the CLAUDE.md anchor.
+The Russian version lives at the repository root, the English one in `en/`; each keeps its files in its own language, and the parsing is bilingual: `## Этап` and `## Stage`, `**DoD этапа:**` and `**Stage DoD:**`, `Основание`/`Basis`, `**Коммит:**`/`**Commit:**`, the statuses `в работе`/`in progress` — one codebase understands both. `setup` detects the project's language from the templates and records it in `config.yml` (`--lang en|ru` works from any global install); file markers, anchors, and **`hooks_core` messages** (`commit_guard` and parallel-session drift alerts) follow the project language.
 
-What's missing: **the scripts' diagnostics remain Russian** — `brief` and `validate` print "ОШИБКА" (error), "ПРЕДУПРЕЖДЕНИЕ" (warning) and their explanations in Russian even on an English project. That is a deliberate trade-off: localizing the messages would mean maintaining two sets of texts and rewriting the regression suite, which asserts on output lines. For the agent this output is data, not an interface; the content of your files stays in your project's language.
+What's missing: **CLI diagnostics (`brief`, `validate`) remain Russian** — a deliberate trade-off (for the agent this output is structured data, not a UI; your tracking files and hook alerts stay in your project's language).
 
 ## Repository layout
 
@@ -180,21 +182,32 @@ What's missing: **the scripts' diagnostics remain Russian** — `brief` and `val
 ├── README.en.md                      # English
 ├── CHANGELOG.md                      # what changed between versions and why
 ├── LICENSE
-├── SKILL.md                          # the core: modes, protocol, update rules (Russian)
-├── scripts/                          # sdd.sh + four awk modules + the commit hook
-├── assets/                           # tracking file templates
-├── references/                       # loaded on demand
-├── tests/run.sh                      # the skill's regression checks, English tracking included
+├── SKILL.md                          # the core: modes, protocol, update rules (Russian, v5.4)
+├── antigravity/                      # Antigravity plugin (plugin.json, hooks.json, thin shims)
+├── scripts/
+│   ├── sdd.py                        # primary CLI engine (Python 3 stdlib, zero dependencies)
+│   ├── sdd_core/                     # shared core (common.py, parsers.py, hooks_cli.py)
+│   ├── hooks_core/                   # cross-IDE hooks (state.py, guard.py, adapters/{antigravity,claude_code,codex}.py)
+│   ├── sync_install.py               # syncs repo to en/scripts/ and all 3 IDEs
+│   ├── sdd.sh + *.awk                # legacy POSIX fallback (v4 subset)
+│   └── hooks/commit-guard.sh         # legacy bash hook for --vendored
+├── assets/                           # tracking file templates (PLAN, DECISIONS, WORKLOG, TIMELINE, LESSONS, PATTERNS, STAGE)
+├── references/                       # loaded on demand (init, knowledge, stage-close, docs-verification)
+├── tests/
+│   ├── test_sdd_v5.py                # engine regression tests (v5.0–v5.2)
+│   ├── test_hooks_parity.py          # cross-IDE hook parity tests (v5.3)
+│   ├── test_audit_v54.py             # audit regression tests (v5.4)
+│   └── run.sh                        # legacy bash/awk tests
 ├── examples/
-│   ├── demo-project/                 # demo data: a filled-in docs/sdd-power (RU)
+│   ├── demo-project/                 # demo data: a filled-in docs/sdd-power (RU, incl. DECISIONS.md)
 │   ├── demo-project-en/              # the same in English
 │   └── ci/                           # tracking-step templates: Actions, GitLab, pre-commit
-├── .github/workflows/ci.yml          # tests + validate --strict on the demo projects
-└── en/                               # the self-contained English copy of the skill
+├── .github/workflows/ci.yml          # Linux + Windows tests, scripts/ parity check, validate --strict on demos
+└── en/                               # the self-contained English copy of the skill (v5.4)
     ├── SKILL.md
     ├── assets/
     ├── references/
-    ├── scripts/                      # a byte-for-byte copy of the root scripts
+    ├── scripts/                      # a byte-for-byte copy of root scripts/ (verified in CI)
     └── tests/
 ```
 
@@ -204,13 +217,14 @@ The Russian version sits at the root so that a plain `git clone` into `~/.claude
 
 ## Roadmap
 
-- [ ] A tracking variant for teams: a shared `docs/sdd-power` marking who owns which stage
-- [ ] Localized validator diagnostics (today they are Russian even on an English project)
+- [x] Branch/PR team tracking (`git_mode: team-github`, merge-conflict checks, per-branch bookmarks)
+- [x] Bilingual `hooks_core` alerts (EN/RU via `lang`)
+- [ ] Localized CLI diagnostics for `validate`/`brief` (today they are Russian even on an English project)
 - [ ] A command for a quick reconciliation of the tracking against the code — not just structure, but "is what's in the diff written down"
 
 ## Contributing
 
-Did the system fall apart on your project, did the files drift from the code, did the validator produce a false positive or the hook block a legitimate commit? Open an issue with the concrete scenario or send a pull request — and run `bash tests/run.sh` before sending it. The most valuable cases are the ones where the discipline breaks in practice: that's where the rules and the checks come from. Keep the Russian and English versions in sync.
+Did the system fall apart on your project, did the files drift from the code, did the validator produce a false positive or the hook block a legitimate commit? Open an issue with the concrete scenario or send a pull request — and run `python3 -m unittest discover -s tests -v` (and `bash tests/run.sh` on POSIX) before sending it. Keep the Russian and English versions in sync.
 
 ## License
 

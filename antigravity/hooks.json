@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python hooks/session_start.py",
+        "command": "python -X utf8 hooks/session_start.py",
         "timeout": 20
       }
     ]
@@ -12,7 +12,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python hooks/pre_invocation.py",
+        "command": "python -X utf8 hooks/pre_invocation.py",
         "timeout": 15
       }
     ]
@@ -21,7 +21,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python hooks/commit_guard.py",
+        "command": "python -X utf8 hooks/commit_guard.py",
         "timeout": 15
       }
     ]

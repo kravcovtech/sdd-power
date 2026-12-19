@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity IDE adapter for sdd-power v5.3 hooks (SessionStart / PreInvocation / Stop)."""
+"""Antigravity IDE adapter for sdd-power v5.4 hooks (SessionStart / PreInvocation / Stop)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import os
 import sys
 from pathlib import Path
 
-# Support direct execution (`python adapters/antigravity.py <event>`) as well as package import
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
@@ -27,7 +26,7 @@ def _resolve_antigravity_sdd_py() -> Path | None:
 def _save_end_of_turn_state(payload: dict, troot: Path | None) -> None:
     if not troot:
         return
-    sf = st.state_file_path(payload, ide="antigravity")
+    sf = st.state_file_path(payload, ide="antigravity", fallback_root=troot)
     if not sf:
         return
     prev = st.load_state(sf) or {}
@@ -45,10 +44,14 @@ def handle_session_start(payload: dict) -> dict:
     if not root or st.is_archived(root):
         return {}
 
+    is_en = st.get_project_lang(root) == "en"
     sdd_py = _resolve_antigravity_sdd_py()
     if not sdd_py:
         msg = (
-            "sdd-power: сводка НЕ построена (не найден scripts/sdd.py) — "
+            "sdd-power: digest NOT built (scripts/sdd.py not found) — "
+            "tracking exists in this project; run `sdd.py brief` manually before working."
+            if is_en
+            else "sdd-power: сводка НЕ построена (не найден scripts/sdd.py) — "
             "трекинг в проекте есть; запусти sdd.py brief вручную до работы."
         )
     else:
@@ -56,16 +59,22 @@ def handle_session_start(payload: dict) -> dict:
             msg = st.run_brief_in_process(sdd_py, root, default_cap=st.DEFAULT_HOOK_CAP)
             if not msg:
                 msg = (
-                    "sdd-power: сводка НЕ построена (пустой вывод) — "
+                    "sdd-power: digest NOT built (empty output) — "
+                    "tracking exists in this project; run `sdd.py brief` manually before working."
+                    if is_en
+                    else "sdd-power: сводка НЕ построена (пустой вывод) — "
                     "трекинг в проекте есть; запусти sdd.py brief вручную до работы."
                 )
         except Exception as exc:
             msg = (
-                f"sdd-power: сводка НЕ построена ({exc}) — "
+                f"sdd-power: digest NOT built ({exc}) — "
+                "tracking exists in this project; run `sdd.py brief` manually before working."
+                if is_en
+                else f"sdd-power: сводка НЕ построена ({exc}) — "
                 "трекинг в проекте есть; запусти sdd.py brief вручную до работы."
             )
 
-    sf = st.state_file_path(payload, ide="antigravity")
+    sf = st.state_file_path(payload, ide="antigravity", fallback_root=root)
     if sf:
         snap = st.capture_snapshot(root)
         snap["last_steps"] = 0
@@ -84,7 +93,6 @@ def handle_session_start(payload: dict) -> dict:
 
 
 def handle_pre_invocation(payload: dict) -> dict:
-    # Only run at the start of a user turn, never on intermediate tool-result rounds
     if int(payload.get("invocationNum") or 0) != 0:
         return {}
 
@@ -95,12 +103,13 @@ def handle_pre_invocation(payload: dict) -> dict:
     if not root or st.is_archived(root):
         return {}
 
-    sf = st.state_file_path(payload, ide="antigravity")
+    lang = st.get_project_lang(root)
+    is_en = lang == "en"
+    sf = st.state_file_path(payload, ide="antigravity", fallback_root=root)
     prev = st.load_state(sf)
     init_steps = int(payload.get("initialNumSteps") or 0)
     last_input = str(payload.get("lastUserInput") or "").strip()
 
-    # If the user just invoked /compact, mark pending so the NEXT turn gets fresh brief
     if st.is_compact_command(last_input):
         snap = st.capture_snapshot(root)
         snap["last_steps"] = init_steps
@@ -110,7 +119,6 @@ def handle_pre_invocation(payload: dict) -> dict:
 
     sdd_py = _resolve_antigravity_sdd_py()
 
-    # Case 1: Recovery immediately after /compact (explicit flag OR trajectory step count dropped)
     compacted = False
     if prev and prev.get("root") == str(root.resolve()):
         if prev.get("post_compact_pending"):
@@ -120,37 +128,48 @@ def handle_pre_invocation(payload: dict) -> dict:
 
     if compacted:
         curr = st.capture_snapshot(root)
-        delta_lines = st.diff_snapshots(prev, curr, root) if prev else []
+        delta_lines = st.diff_snapshots(prev, curr, root, lang=lang) if prev else []
         curr["last_steps"] = init_steps
         curr["post_compact_pending"] = False
         st.save_state(sf, curr)
 
         parts: list[str] = []
         if delta_lines:
-            parts.append(
-                "== sdd-power: ВНЕШНЕЕ ОБНОВЛЕНИЕ ПРОЕКТА (пока шла сессия / до /compact) ==\n"
-                + "\n".join(delta_lines)
+            hdr = (
+                "== sdd-power: EXTERNAL PROJECT UPDATE (during session / before /compact) ==\n"
+                if is_en
+                else "== sdd-power: ВНЕШНЕЕ ОБНОВЛЕНИЕ ПРОЕКТА (пока шла сессия / до /compact) ==\n"
             )
+            parts.append(hdr + "\n".join(delta_lines))
         if sdd_py:
             try:
                 brief_txt = st.run_brief_in_process(sdd_py, root, default_cap=st.DEFAULT_HOOK_CAP)
                 if brief_txt:
-                    parts.append("== sdd-power: сводка автоматически восстановлена после /compact ==\n\n" + brief_txt)
+                    banner = (
+                        "== sdd-power: digest automatically restored after /compact ==\n\n"
+                        if is_en
+                        else "== sdd-power: сводка автоматически восстановлена после /compact ==\n\n"
+                    )
+                    parts.append(banner + brief_txt)
             except Exception as exc:
-                parts.append(f"sdd-power: сводка после /compact НЕ построена ({exc}) — запусти sdd.py brief вручную.")
+                err_msg = (
+                    f"sdd-power: digest after /compact NOT built ({exc}) — run `sdd.py brief` manually."
+                    if is_en
+                    else f"sdd-power: сводка после /compact НЕ построена ({exc}) — запусти sdd.py brief вручную."
+                )
+                parts.append(err_msg)
         if parts:
             return {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(parts)}}]}
         return {}
 
-    # Case 2: Normal turn — compare against baseline saved at SessionStart or end of previous turn (Stop)
     curr = st.capture_snapshot(root)
     if prev and prev.get("root") == str(root.resolve()):
-        delta_lines = st.diff_snapshots(prev, curr, root)
+        delta_lines = st.diff_snapshots(prev, curr, root, lang=lang)
         curr["last_steps"] = init_steps
         curr["post_compact_pending"] = False
         st.save_state(sf, curr)
         if delta_lines:
-            return {"injectSteps": [{"systemMessage": {"systemMessage": st.format_drift_alert(delta_lines)}}]}
+            return {"injectSteps": [{"systemMessage": {"systemMessage": st.format_drift_alert(delta_lines, lang=lang)}}]}
     else:
         curr["last_steps"] = init_steps
         curr["post_compact_pending"] = False
@@ -168,10 +187,8 @@ def handle_stop(payload: dict) -> dict:
     if not troot:
         return {}
 
-    # Always record end-of-turn snapshot so THIS session's edits won't look like external drift on next turn
     _save_end_of_turn_state(payload, troot)
 
-    # Only enforce commit guard on normal completion, and never loop on continuation
     if payload.get("continuationActive"):
         return {}
     term = payload.get("terminationReason", "")
