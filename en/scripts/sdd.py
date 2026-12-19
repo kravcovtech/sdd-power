@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""sdd-power v5.2 — fast zero-dependency Python engine for tracking, briefs, decisions, validation, and maintenance.
+"""sdd-power v5.3 — fast zero-dependency Python engine for tracking, briefs, decisions, hooks, validation, and maintenance.
 
 Commands:
-  setup [--name N] [--docs "f1 f2"] [--stack S] [--code local|remote] [--mode docs|tickets] [--git-mode tracked|local-only|team-github|none] [--adopt] [--lang ru|en] [--hooks] [--gitignore]
+  setup [--name N] [--docs "f1 f2"] [--stack S] [--code local|remote] [--mode docs|tickets] [--git-mode tracked|local-only|team-github|none] [--adopt] [--lang ru|en] [--hooks] [--vendored] [--gitignore]
   init [--name N] [--lang ru|en] [--git-mode ...] [--gitignore]
   brief [--hook]
   check [--strict]
@@ -12,14 +12,15 @@ Commands:
   stage <ID> <slug>
   archive-tasks <ID> [--force]
   tag <ID> [--force]
-  log [--title "..."] --done-text "..." [--commit "..."] [--verified "..."] [--decisions "..."] [--closed-plan "..."] [--kb "..."] [--tasks "1.1,1.2"] [--position "..."] [--next-step "..."] [--ops] [--date "YYYY-MM-DD HH:MM"] [--json-stdin | --from-file FILE]
-  decide --topic "..." --decision "..." [--lock] [--supersedes "D-001"] [--source "..."] [--date "YYYY-MM-DD HH:MM"] [--json-stdin | --from-file FILE]
+  log [--title "..."] --done-text "..." [--commit "..."] [--verified "..."] [--decisions "..."] [--closed-plan "..."] [--kb "..."] [--tasks "1.1,1.2"] [--position "..."] [--next-step "..."] [--ops] [--date "YYYY-MM-DD HH:MM"] [--no-validate] [--validate-verbose] [--json-stdin | --from-file FILE]
+  decide --topic "..." --decision "..." [--lock] [--supersedes "D-001"] [--source "..."] [--date "YYYY-MM-DD HH:MM"] [--no-validate] [--validate-verbose] [--json-stdin | --from-file FILE]
   decisions [--all]
   lesson --rule "..." --reason "..." [--section "Общее"] [--force] [--json-stdin | --from-file FILE]
   pattern --signal "..." --solution "..." --sample "..." --verified "..." [--section "Код"] [--force] [--json-stdin | --from-file FILE]
   close <ID> <slug> [--commit] [--force] [--no-tag]
   doctor [--fix]
   compact [--keep 50] [--days 60] [--dry-run]
+  hooks status|install|uninstall|cleanup-project [--ide claude|codex|all] [--root DIR]
   promote --kind lesson|pattern --text "..." [--stack S] [--json-stdin | --from-file FILE]
   library [--stack S]
 """
@@ -38,7 +39,7 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
-SDD_VERSION = "5.2.0"
+SDD_VERSION = "5.3.0"
 
 ANCHOR_OPEN = "<!-- sdd-power -->"
 ANCHOR_CLOSE = "<!-- /sdd-power -->"
@@ -809,11 +810,16 @@ def render_decisions_brief(ctx: SddContext, hook_mode: bool = False) -> str:
     has_locked = any(r["is_locked"] for r in active_sorted)
     out = ["## Активные решения и инварианты (DECISIONS.md)"]
     if has_locked:
-        out.append(
-            "LOCKED-решения утверждены владельцем: НЕ менять и НЕ откатывать в других сессиях/планах "
-            "без его явного подтверждения с цитированием D-NNN и `sdd.py decide --supersedes D-NNN`."
-        )
-    max_chars = 4200 if hook_mode else 12000
+        if hook_mode:
+            out.append(
+                "LOCKED: не менять и не откатывать без подтверждения владельца + `sdd.py decide --supersedes D-NNN`."
+            )
+        else:
+            out.append(
+                "LOCKED-решения утверждены владельцем: НЕ менять и НЕ откатывать в других сессиях/планах "
+                "без его явного подтверждения с цитированием D-NNN и `sdd.py decide --supersedes D-NNN`."
+            )
+    max_chars = 3200 if hook_mode else 12000
     used = sum(len(l) + 1 for l in out)
     shown = 0
     # In hook mode, guarantee locked entries first, then newest active entries, preserving timestamp order among shown
@@ -910,30 +916,24 @@ def anchor_block(lang: str) -> str:
         return f"""{ANCHOR_OPEN}
 ## Development tracking (sdd-power)
 
-Project state lives in `docs/sdd-power/`: PLAN (what is there to do) · DECISIONS (chronological active/locked decisions & invariants) ·
-WORKLOG (what was done and why) · TIMELINE (where we are) · LESSONS (mistakes we don't repeat) · PATTERNS (verified solutions) · stages/.
-At the start of a session activate the **sdd-power** skill and get the `sdd.py brief` digest
-(with the SessionStart hook installed it is already in context). Update the files in sync with the code.
+Project state lives in `docs/sdd-power/`: PLAN · DECISIONS (active/locked invariants) · WORKLOG · TIMELINE · LESSONS · PATTERNS · stages/.
+Start a session with `sdd.py brief` (if the SessionStart hook is active, it is already in context; do NOT re-read `docs/sdd-power/*` via `read_file` when `brief` already provided the section).
 
-- The plan, decision ledger, journal and readiness criterion live on disk in `docs/sdd-power/` (never only in chat or session artifacts).
-- Record owner-approved architectural/UX choices via `sdd.py decide --lock`; never override or roll back a `locked` decision without explicit owner confirmation and `--supersedes D-NNN`.
-- Use `sdd.py log` to prepend WORKLOG entries atomically and `sdd.py close <ID> <slug>` to finalize stages.
-- A detailed plan for a complex task goes as sub-items of its PLAN.md entry; longer than ~40 lines —
-  `docs/sdd-power/plans/<number>.md`. Read only the section for the current task, not the whole file.
+- Truth lives on disk in `docs/sdd-power/` (never only in chat or session artifacts).
+- Lock owner-approved architectural/UX choices via `sdd.py decide --lock`; never change/revert a `locked` decision without explicit owner confirmation and `--supersedes D-NNN`.
+- Batch step closeout in one turn: `sdd.py log --done ... --position ...` (runs built-in auto-validation — no separate `validate` turn needed) + `git commit`. Close stages via `sdd.py close <ID> <slug>`.
+- Complex task plans (>40 lines) go to `docs/sdd-power/plans/<number>.md`; read only the active section.
 {ANCHOR_CLOSE}"""
     return f"""{ANCHOR_OPEN}
 ## Трекинг разработки (sdd-power)
 
-Состояние проекта — в `docs/sdd-power/`: PLAN (что предстоит) · DECISIONS (хронология активных и закреплённых решений) ·
-WORKLOG (что и почему сделано) · TIMELINE (где мы) · LESSONS (ошибки, которые не повторяем) · PATTERNS (проверенные решения) · stages/.
-В начале сессии активируй скилл **sdd-power** и получи сводку `sdd.py brief`
-(если стоит хук SessionStart, она уже в контексте). Файлы обновляй синхронно с кодом.
+Состояние проекта — в `docs/sdd-power/`: PLAN · DECISIONS (активные/закреплённые решения) · WORKLOG · TIMELINE · LESSONS · PATTERNS · stages/.
+Начинай сессию со сводки `sdd.py brief` (если активен хук SessionStart, она уже в контексте; НЕ перечитывай `docs/sdd-power/*` через `read_file`, если данные уже есть в `brief`).
 
-- План, реестр решений, журнал и критерий готовности — только в файлах `docs/sdd-power/` (не только в чате или артефактах сессии).
-- Утверждённые владельцем архитектурные/UX-решения фиксируй через `sdd.py decide --lock`; не меняй и не откатывай `locked`-решение без явного подтверждения владельца и `--supersedes D-NNN`.
-- Записи WORKLOG добавляй атомарно через `sdd.py log`, этапы закрывай через `sdd.py close <ID> <slug>`.
-- Детальный план сложной задачи — подпунктами её пункта в PLAN.md; длиннее ~40 строк —
-  `docs/sdd-power/plans/<номер>.md`. Читай только раздел текущей задачи, а не файл целиком.
+- Истина только на диске в `docs/sdd-power/` (не только в чате или артефактах сессии).
+- Утверждённые владельцем решения фиксируй через `sdd.py decide --lock`; не меняй и не откатывай `locked`-решение без подтверждения владельца и `--supersedes D-NNN`.
+- Закрывай шаг батчем за один ход: `sdd.py log --done ... --position ...` (уже со встроенной авто-валидацией — отдельный ход `validate` не нужен) + `git commit`. Этапы закрывай через `sdd.py close <ID> <slug>`.
+- Детальный план сложной задачи (>40 строк) — в `docs/sdd-power/plans/<номер>.md`; читай только нужный раздел.
 {ANCHOR_CLOSE}"""
 
 
@@ -1061,14 +1061,18 @@ def infra_report(ctx: SddContext) -> tuple[bool, list[str]]:
     vendored_dir = ctx.root / ".claude" / "sdd-power" / "scripts"
     vendored = vendored_dir / "sdd.py"
     vendored_sh = vendored_dir / "sdd.sh"
-    ag_plugin = Path.home() / ".gemini" / "config" / "plugins" / "sdd-power"
-    cl_global = Path.home() / ".claude" / "skills" / "sdd-power"
+    ag_plugin = _antigravity_plugin_dir()
+    cl_global = _claude_home() / "skills" / "sdd-power"
+    cl_global_hooks = _claude_global_hooks_installed()
     if vendored_sh.is_file() and not vendored.is_file():
-        lines.append("Вендорные скрипты в .claude/sdd-power/scripts/ устарели (до v5, нет sdd.py) → sdd.py setup --hooks")
-    elif vendored_dir.is_dir() and ((ag_plugin / "plugin.json").is_file() or (cl_global / "SKILL.md").is_file()):
+        lines.append(
+            "Вендорные скрипты в .claude/sdd-power/scripts/ устарели (до v5, нет sdd.py) → "
+            + ("`sdd.py hooks cleanup-project`" if cl_global_hooks else "`sdd.py hooks install --ide claude && sdd.py hooks cleanup-project`")
+        )
+    elif vendored_dir.is_dir() and (cl_global_hooks or (ag_plugin / "plugin.json").is_file() or (cl_global / "SKILL.md").is_file()):
         lines.append(
             "Подсказка: в проекте есть вендорная копия .claude/sdd-power/scripts/, но установлен глобальный "
-            "скилл/плагин sdd-power — дубль можно удалить (если не нужны проектные хуки Claude Code)."
+            "скилл/хук sdd-power → убери дубль через `sdd.py hooks cleanup-project`."
         )
 
     # Warn if workspace-local .agents/ overrides global Antigravity sdd-power plugin
@@ -1814,23 +1818,23 @@ def render_next(ctx: SddContext, hook_mode: bool = False) -> str:
     if t_idx is not None:
         t = plan["tasks"][t_idx]
         out.append(
-            "Следующая задача (была в [~] — сверь с кодом, статусу не верь):"
+            ("Следующая задача ([~] — сверь с кодом):" if hook_mode else "Следующая задача (была в [~] — сверь с кодом, статусу не верь):")
             if so["wip_idx"] is not None
             else "Следующая задача:"
         )
         raw_line = t["raw"]
-        if hook_mode and len(raw_line) > 320:
-            raw_line = raw_line[:317] + "…"
+        if hook_mode and len(raw_line) > 300:
+            raw_line = raw_line[:297] + "…"
         out.append(raw_line)
         subs = t["sublines"]
         if hook_mode:
             used_c = 0
             shown_s = 0
             for sl in subs:
-                if shown_s >= 5 or used_c + len(sl) > 850:
+                if shown_s >= 5 or used_c + len(sl) > 650:
                     break
-                out.append(sl if len(sl) <= 280 else sl[:277] + "…")
-                used_c += min(len(sl), 280)
+                out.append(sl if len(sl) <= 240 else sl[:237] + "…")
+                used_c += min(len(sl), 240)
                 shown_s += 1
             if shown_s < len(subs):
                 out.append(f"  … (ещё {len(subs) - shown_s} строк деталей — см. PLAN.md)")
@@ -2313,9 +2317,9 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
             p1.extend(hints)
         p1.extend(commits_report(ctx))
     if not hook_mode and not os.environ.get("SDD_PLUGIN_HOOKS"):
-        ag_hooks = Path.home() / ".gemini" / "config" / "plugins" / "sdd-power" / "hooks.json"
-        if not ag_hooks.is_file() and ctx.get_conf("hooks") != "on":
-            p1.append("Хуки не установлены: предложи пользователю `sdd.py setup --hooks`")
+        ag_hooks = _antigravity_plugin_dir() / "hooks.json"
+        if not ag_hooks.is_file() and not _claude_global_hooks_installed() and ctx.get_conf("hooks") != "on":
+            p1.append("Хуки не установлены: предложи пользователю `sdd.py hooks install --ide claude`")
     part1 = "\n".join(p1).strip()
 
     # Part 1.5: Active & locked architectural/UX decisions (NEVER dropped!)
@@ -2332,7 +2336,7 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
     dated = sorted([e for e in entries if is_date_prefix(e["ts"])], key=lambda x: x["ts"], reverse=True)
     if dated:
         p4_lines: list[str] = []
-        dec_lim = 200 if hook_mode else 360
+        dec_lim = 160 if hook_mode else 360
         for e in dated[:5]:
             p4_lines.append(e["hdr"])
             if e.get("decisions_line"):
@@ -2347,25 +2351,24 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
         p4_body = "записей пока нет"
     part4 = "## Последние записи WORKLOG\n" + p4_body
 
-    # Part 5: LESSONS
+    # Part 5: LESSONS (omit empty noise in hook_mode)
     ls_body = rules_only(ctx.lessons) if hook_mode else body_after_rule(ctx.lessons)
     if ls_body:
         hdr5 = (
-            "## LESSONS — ошибки, которые не повторяем (правила; причины — в LESSONS.md)"
+            "## LESSONS (правила; причины в LESSONS.md)"
             if hook_mode
             else "## LESSONS — ошибки, которые не повторяем"
         )
         part5 = f"{hdr5}\n{ls_body}"
     else:
-        part5 = "LESSONS — ошибки, которые не повторяем: пока пусто"
+        part5 = "" if hook_mode else "LESSONS — ошибки, которые не повторяем: пока пусто"
 
-    # Part 6: PATTERNS
+    # Part 6: PATTERNS (omit empty noise in hook_mode)
     pt_body = body_after_rule(ctx.patterns) if ctx.patterns.is_file() else ""
-    part6 = (
-        f"## PATTERNS — проверенные решения\n{pt_body}"
-        if pt_body
-        else ("PATTERNS — проверенные решения: пока пусто" if ctx.patterns.is_file() else "")
-    )
+    if pt_body:
+        part6 = f"## PATTERNS — проверенные решения\n{pt_body}"
+    else:
+        part6 = "" if (hook_mode or not ctx.patterns.is_file()) else "PATTERNS — проверенные решения: пока пусто"
 
     # Part 7: Global libraries (_common + project stacks)
     part7 = render_libraries(ctx, stack_arg)
@@ -2380,10 +2383,17 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
         return
 
     # Hook mode with FAIR PER-SECTION QUOTAS (Parts 1, DECISIONS, 2-4 ALWAYS included; 5-7 share remaining budget!)
-    cap = int(os.environ.get("SDD_HOOK_CAP", "9500"))
+    env_cap = os.environ.get("SDD_HOOK_CAP", "").strip()
+    cfg_cap = ctx.get_conf("hook_cap").strip()
+    if env_cap.isdigit() and int(env_cap) >= 1000:
+        cap = int(env_cap)
+    elif cfg_cap.isdigit() and int(cfg_cap) >= 2000:
+        cap = int(cfg_cap)
+    else:
+        cap = 10500
     core_blocks = [b for b in (head, part1, part_dec, part2, part3, part4) if b]
     out = "\n\n".join(core_blocks)
-    rem = max(0, cap - len(out) - 180)
+    rem = max(0, cap - len(out) - 120)
 
     kb_items = [(5, "LESSONS", part5, 0.45), (6, "PATTERNS", part6, 0.35), (7, "Библиотека", part7, 0.20)]
     kb_active = [(idx, lbl, txt, w) for idx, lbl, txt, w in kb_items if txt]
@@ -2425,7 +2435,7 @@ def cmd_brief(ctx: SddContext, hook_mode: bool = False, stack_arg: str = "") -> 
 
     print(out)
     if skipped:
-        print(f"\nНе влезло в сводку (лимит хука {cap}): {' '.join(skipped)} → прочитай файлы целиком перед кодом.")
+        print(f"\nНе влезло (лимит {cap}): {' '.join(skipped)} — см. файлы.")
 
 
 def cmd_stage(ctx: SddContext, stage_id: str, slug: str) -> Path:
@@ -2798,6 +2808,27 @@ def _normalize_commit_arg(ctx: SddContext, commit: str, eff_lang: str) -> str:
     return c_raw
 
 
+def _print_compact_validate(ctx: SddContext, verbose: bool = False) -> None:
+    """Print compact 1-line (or top-3 findings) validation verdict right after log/decide."""
+    n_err, n_warn, msgs, hints = run_validate(ctx)
+    if n_err == 0 and n_warn == 0:
+        print("Валидатор: OK (0 ошибок, 0 предупреждений)")
+        return
+    if verbose:
+        for m in msgs:
+            print(m)
+        for h in hints:
+            print(h)
+        print(f"Валидатор: ошибок {n_err}, предупреждений {n_warn}.")
+        return
+    ordered = [m for m in msgs if m.startswith("ОШИБКА:")] + [m for m in msgs if not m.startswith("ОШИБКА:")]
+    print(f"Валидатор: ошибок {n_err}, предупреждений {n_warn} (разбор: sdd.py validate):")
+    for m in ordered[:3]:
+        print(f"  - {m}")
+    if len(ordered) > 3:
+        print(f"  …и ещё {len(ordered) - 3} (см. sdd.py validate)")
+
+
 def cmd_log(
     ctx: SddContext,
     title: str,
@@ -2813,6 +2844,8 @@ def cmd_log(
     date_override: str = "",
     position: str = "",
     next_step: str = "",
+    no_validate: bool = False,
+    validate_verbose: bool = False,
 ) -> None:
     if not ctx.worklog.is_file():
         die("Нет docs/sdd-power/WORKLOG.md — запусти sdd.py setup")
@@ -2919,6 +2952,8 @@ def cmd_log(
     done_note = f"; отмечены [x]: {', '.join(done_ids)}" if done_ids else ""
     tl_note = " и TIMELINE.md" if tl_upd else " (TIMELINE.md не тронут — обнови «Текущее положение» или передай --position)"
     print(f"Запись добавлена в docs/sdd-power/WORKLOG.md ({ts}){done_note}; PLAN.md обновлён{tl_note}.")
+    if not no_validate:
+        _print_compact_validate(ctx, verbose=validate_verbose)
 
 
 def _escape_md_cell(s: str) -> str:
@@ -2933,6 +2968,8 @@ def cmd_decide(
     supersedes: list[str] | None = None,
     source: str = "",
     date_override: str = "",
+    no_validate: bool = False,
+    validate_verbose: bool = False,
 ) -> None:
     if not ctx.sdd.is_dir():
         die("Нет docs/sdd-power/ — запусти sdd.py setup")
@@ -3033,6 +3070,8 @@ def cmd_decide(
     write_text_atomic(ctx.decisions, "\n".join(cleaned).rstrip("\n") + "\n")
     sup_note = f" (перекрыты: {', '.join(sup_list)})" if sup_list else ""
     print(f"Решение {new_id} [{status_val}] записано в docs/sdd-power/DECISIONS.md ({ts}){sup_note}.")
+    if not no_validate:
+        _print_compact_validate(ctx, verbose=validate_verbose)
 
 
 def cmd_decisions(ctx: SddContext, show_all: bool = False) -> None:
@@ -3776,7 +3815,399 @@ def cmd_promote(ctx: SddContext, kind: str, text: str, stack_arg: str = "") -> N
         print(f"ПРЕДУПРЕЖДЕНИЕ: в разделе {cnt} записей при бюджете 40 — консолидируй.")
 
 
-def install_claude_hooks(ctx: SddContext) -> None:
+# ---------------------------------------------------------------------------
+# Cross-IDE global hooks management (Antigravity / Claude Code / Codex)
+# ---------------------------------------------------------------------------
+
+
+def _claude_home() -> Path:
+    env_dir = os.environ.get("SDD_CLAUDE_HOME", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return Path.home() / ".claude"
+
+
+def _codex_home() -> Path:
+    env_dir = os.environ.get("SDD_CODEX_HOME", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return Path.home() / ".codex"
+
+
+def _antigravity_plugin_dir() -> Path:
+    env_dir = os.environ.get("SDD_AG_PLUGIN_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return Path.home() / ".gemini" / "config" / "plugins" / "sdd-power"
+
+
+def _is_sdd_hook_cmd(cmd: str) -> bool:
+    c = (cmd or "").lower()
+    return (
+        "sdd-power" in c
+        or "commit-guard.sh" in c
+        or "hooks_core/adapters/" in c
+        or "hooks_core\\adapters\\" in c
+    )
+
+
+def _entry_has_sdd_hook(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if _is_sdd_hook_cmd(str(entry.get("command") or "")):
+        return True
+    for h in entry.get("hooks") or []:
+        if isinstance(h, dict) and _is_sdd_hook_cmd(str(h.get("command") or "")):
+            return True
+    return False
+
+
+def _read_json_dict(path: Path) -> tuple[dict | None, str]:
+    if not path.is_file():
+        return {}, ""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+        data = json.loads(raw) if raw.strip() else {}
+        if not isinstance(data, dict):
+            return None, f"{path}: корневой JSON не является объектом"
+        return data, ""
+    except Exception as exc:
+        return None, f"{path}: ошибка разбора JSON ({exc})"
+
+
+def _backup_json_file(path: Path) -> Path | None:
+    if not path.is_file():
+        return None
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    bak = path.with_name(f"{path.name}.bak-sdd-{stamp}")
+    idx = 1
+    while bak.exists():
+        bak = path.with_name(f"{path.name}.bak-sdd-{stamp}-{idx}")
+        idx += 1
+    shutil.copy2(path, bak)
+    return bak
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    serialized = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    # Validate round-trip before replacing user config
+    json.loads(serialized)
+    write_text_atomic(path, serialized)
+
+
+def _configured_events_in_hooks_file(path: Path) -> set[str]:
+    data, err = _read_json_dict(path)
+    if err or not data:
+        return set()
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return set()
+    found: set[str] = set()
+    for ev, lst in hooks.items():
+        if isinstance(lst, list) and any(_entry_has_sdd_hook(item) for item in lst):
+            found.add(ev)
+    return found
+
+
+def _claude_global_hooks_installed() -> bool:
+    evs = _configured_events_in_hooks_file(_claude_home() / "settings.json")
+    return {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"}.issubset(evs)
+
+
+def _codex_global_hooks_installed() -> bool:
+    evs = _configured_events_in_hooks_file(_codex_home() / "hooks.json")
+    return {"SessionStart", "UserPromptSubmit", "Stop"}.issubset(evs)
+
+
+def _resolve_adapter_script(ctx: SddContext, ide: str) -> Path:
+    if ide == "claude":
+        cand = _claude_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "claude_code.py"
+        if cand.is_file():
+            return cand
+        return ctx.script_dir / "hooks_core" / "adapters" / "claude_code.py"
+    cand = _codex_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "codex.py"
+    if cand.is_file():
+        return cand
+    return ctx.script_dir / "hooks_core" / "adapters" / "codex.py"
+
+
+def _upsert_hook_event(hooks_dict: dict, event: str, matcher: str | None, cmd: str, timeout: int) -> str:
+    lst = hooks_dict.setdefault(event, [])
+    if not isinstance(lst, list):
+        lst = []
+        hooks_dict[event] = lst
+    for item in lst:
+        if not isinstance(item, dict):
+            continue
+        if matcher and item.get("matcher") != matcher and not _entry_has_sdd_hook(item):
+            continue
+        for h in item.get("hooks") or []:
+            if isinstance(h, dict) and _is_sdd_hook_cmd(str(h.get("command") or "")):
+                h.update({"type": "command", "command": cmd, "timeout": timeout})
+                if matcher:
+                    item["matcher"] = matcher
+                return "обновлён"
+    entry: dict = {"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]}
+    if matcher:
+        entry = {"matcher": matcher, **entry}
+    lst.append(entry)
+    return "добавлен"
+
+
+def _strip_sdd_hooks(data: dict) -> int:
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return 0
+    removed = 0
+    for ev in list(hooks.keys()):
+        lst = hooks.get(ev)
+        if not isinstance(lst, list):
+            continue
+        new_lst: list = []
+        for item in lst:
+            if not isinstance(item, dict):
+                new_lst.append(item)
+                continue
+            sub = item.get("hooks")
+            if isinstance(sub, list):
+                kept_sub = [h for h in sub if not (isinstance(h, dict) and _is_sdd_hook_cmd(str(h.get("command") or "")))]
+                removed += len(sub) - len(kept_sub)
+                if kept_sub:
+                    new_item = dict(item)
+                    new_item["hooks"] = kept_sub
+                    new_lst.append(new_item)
+            elif _entry_has_sdd_hook(item):
+                removed += 1
+            else:
+                new_lst.append(item)
+        if new_lst:
+            hooks[ev] = new_lst
+        else:
+            del hooks[ev]
+    if not hooks:
+        data.pop("hooks", None)
+    return removed
+
+
+def _install_claude_global_hooks(ctx: SddContext) -> None:
+    cfg_path = _claude_home() / "settings.json"
+    adapter = _resolve_adapter_script(ctx, "claude")
+    if not adapter.is_file():
+        die(f"Не найден адаптер Claude Code: {adapter} (сначала выполни sync_install.py)")
+    data, err = _read_json_dict(cfg_path)
+    if err or data is None:
+        die(f"Отказ: {err} — файл не изменён.")
+    bak = _backup_json_file(cfg_path)
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        die(f"Отказ: поле 'hooks' в {cfg_path} не является объектом.")
+
+    base = f'python -X utf8 "{adapter.resolve().as_posix()}"'
+    specs = [
+        ("SessionStart", None, f"{base} session-start", 20),
+        ("UserPromptSubmit", None, f"{base} user-prompt", 15),
+        ("PostToolUse", "Bash", f"{base} post-bash", 15),
+        ("Stop", None, f"{base} stop", 15),
+    ]
+    results = [(ev, _upsert_hook_event(hooks, ev, m, cmd, t)) for ev, m, cmd, t in specs]
+    _atomic_write_json(cfg_path, data)
+    print(f"Claude Code глобальные хуки установлены в {cfg_path}:")
+    if bak:
+        print(f"  бэкап: {bak.name}")
+    for ev, st_lbl in results:
+        print(f"  - {ev}: {st_lbl}")
+
+
+def _uninstall_claude_global_hooks() -> None:
+    cfg_path = _claude_home() / "settings.json"
+    if not cfg_path.is_file():
+        print(f"Claude Code: {cfg_path} не найден — удалять нечего.")
+        return
+    data, err = _read_json_dict(cfg_path)
+    if err or data is None:
+        die(f"Отказ: {err} — файл не изменён.")
+    bak = _backup_json_file(cfg_path)
+    removed = _strip_sdd_hooks(data)
+    if removed == 0:
+        if bak and bak.is_file():
+            bak.unlink()
+        print(f"Claude Code: записей sdd-power в {cfg_path} не найдено.")
+        return
+    _atomic_write_json(cfg_path, data)
+    print(f"Claude Code: удалено записей sdd-power — {removed} из {cfg_path} (бэкап: {bak.name if bak else 'нет'}).")
+
+
+def _install_codex_global_hooks(ctx: SddContext) -> None:
+    cfg_path = _codex_home() / "hooks.json"
+    adapter = _resolve_adapter_script(ctx, "codex")
+    if not adapter.is_file():
+        die(f"Не найден адаптер Codex: {adapter} (сначала выполни sync_install.py)")
+    data, err = _read_json_dict(cfg_path)
+    if err or data is None:
+        die(f"Отказ: {err} — файл не изменён.")
+    bak = _backup_json_file(cfg_path)
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        die(f"Отказ: поле 'hooks' в {cfg_path} не является объектом.")
+
+    base = f'python -X utf8 "{adapter.resolve().as_posix()}"'
+    specs = [
+        ("SessionStart", None, f"{base} session-start", 20),
+        ("UserPromptSubmit", None, f"{base} user-prompt", 15),
+        ("Stop", None, f"{base} stop", 15),
+    ]
+    results = [(ev, _upsert_hook_event(hooks, ev, m, cmd, t)) for ev, m, cmd, t in specs]
+    _atomic_write_json(cfg_path, data)
+    print(f"Codex глобальные хуки установлены в {cfg_path}:")
+    if bak:
+        print(f"  бэкап: {bak.name}")
+    for ev, st_lbl in results:
+        print(f"  - {ev}: {st_lbl}")
+    print("  Важно: при первом запуске Codex подтверди доверие (trust) к ~/.codex/hooks.json в меню `/hooks`.")
+
+
+def _uninstall_codex_global_hooks() -> None:
+    cfg_path = _codex_home() / "hooks.json"
+    if not cfg_path.is_file():
+        print(f"Codex: {cfg_path} не найден — удалять нечего.")
+        return
+    data, err = _read_json_dict(cfg_path)
+    if err or data is None:
+        die(f"Отказ: {err} — файл не изменён.")
+    bak = _backup_json_file(cfg_path)
+    removed = _strip_sdd_hooks(data)
+    if removed == 0:
+        if bak and bak.is_file():
+            bak.unlink()
+        print(f"Codex: записей sdd-power в {cfg_path} не найдено.")
+        return
+    _atomic_write_json(cfg_path, data)
+    print(f"Codex: удалено записей sdd-power — {removed} из {cfg_path} (бэкап: {bak.name if bak else 'нет'}).")
+
+
+def _cleanup_project_hooks(ctx: SddContext) -> None:
+    print(f"== Очистка устаревшего вендоринга sdd-power: {ctx.root}")
+    changed = False
+
+    vend_dir = ctx.root / ".claude" / "sdd-power"
+    if vend_dir.is_dir():
+        shutil.rmtree(vend_dir)
+        print("  удалён каталог: .claude/sdd-power/")
+        changed = True
+
+    proj_settings = ctx.root / ".claude" / "settings.json"
+    if proj_settings.is_file():
+        data, err = _read_json_dict(proj_settings)
+        if err or data is None:
+            die(f"Отказ: {err} — .claude/settings.json не изменён.")
+        removed = _strip_sdd_hooks(data)
+        if removed > 0:
+            _atomic_write_json(proj_settings, data)
+            print(f"  очищено записей sdd-power в .claude/settings.json: {removed} (остальные настройки сохранены, валидный JSON)")
+            changed = True
+
+    if ctx.config.is_file() and ctx.get_conf("hooks") == "on" and _claude_global_hooks_installed():
+        ctx.set_conf("hooks", "global")
+        print("  docs/sdd-power/config.yml: hooks: on → global")
+        changed = True
+
+    if not changed:
+        print("  устаревших проектных хуков или вендоринга не обнаружено.")
+
+
+def _print_hooks_status(ctx: SddContext) -> None:
+    print(f"== sdd-power hooks status (v{SDD_VERSION})")
+    # 1. Antigravity
+    ag_dir = _antigravity_plugin_dir()
+    ag_json = ag_dir / "hooks.json"
+    ag_core = ag_dir / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "antigravity.py"
+    if ag_json.is_file():
+        ag_txt = read_text(ag_json)
+        ag_evs = [ev for ev in ("SessionStart", "PreInvocation", "Stop") if f'"{ev}"' in ag_txt]
+        core_tag = "hooks_core" if ag_core.is_file() else "legacy"
+        ag_state = f"ACTIVE ({', '.join(ag_evs)}; {core_tag})"
+    else:
+        ag_state = "NOT INSTALLED (нет плагина ~/.gemini/config/plugins/sdd-power/hooks.json)"
+
+    # 2. Claude Code
+    cl_json = _claude_home() / "settings.json"
+    cl_evs = sorted(_configured_events_in_hooks_file(cl_json))
+    cl_adapter = _claude_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "claude_code.py"
+    if cl_evs:
+        miss = [e for e in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop") if e not in cl_evs]
+        if not miss:
+            cl_state = f"ACTIVE ({', '.join(cl_evs)}; {'adapter OK' if cl_adapter.is_file() else 'adapter via repo'})"
+        else:
+            cl_state = f"PARTIAL ({', '.join(cl_evs)}; не хватает: {', '.join(miss)})"
+    else:
+        cl_state = "NOT INSTALLED → `sdd.py hooks install --ide claude`"
+
+    # 3. Codex
+    cx_json = _codex_home() / "hooks.json"
+    cx_evs = sorted(_configured_events_in_hooks_file(cx_json))
+    cx_adapter = _codex_home() / "skills" / "sdd-power" / "scripts" / "hooks_core" / "adapters" / "codex.py"
+    if cx_evs:
+        miss = [e for e in ("SessionStart", "UserPromptSubmit", "Stop") if e not in cx_evs]
+        if not miss:
+            cx_state = f"ACTIVE ({', '.join(cx_evs)}; {'adapter OK' if cx_adapter.is_file() else 'adapter via repo'})"
+        else:
+            cx_state = f"PARTIAL ({', '.join(cx_evs)}; не хватает: {', '.join(miss)})"
+    else:
+        cx_state = "NOT INSTALLED → `sdd.py hooks install --ide codex`"
+
+    print(f"  Antigravity : {ag_state}")
+    print(f"  Claude Code : {cl_state}")
+    print(f"  Codex       : {cx_state}")
+
+    # Project-level duplicate / vendoring check
+    dups: list[str] = []
+    if (ctx.root / ".claude" / "sdd-power").is_dir():
+        dups.append(".claude/sdd-power/ (вендорная копия)")
+    proj_cl_evs = sorted(_configured_events_in_hooks_file(ctx.root / ".claude" / "settings.json"))
+    if proj_cl_evs:
+        dups.append(f".claude/settings.json ({', '.join(proj_cl_evs)})")
+    proj_ag = ctx.root / ".agents" / "hooks.json"
+    if proj_ag.is_file() and re.search(r'"sdd-power[^"]*"', read_text(proj_ag)):
+        dups.append(".agents/hooks.json (дубль Antigravity)")
+    print(f"  Проект ({ctx.root.name}): " + (", ".join(dups) + " → `sdd.py hooks cleanup-project`" if dups else "чисто (0 локальных дублей)"))
+
+
+def cmd_hooks(ctx: SddContext, action: str, ide: str = "") -> None:
+    act = (action or "status").strip().lower()
+    if act == "status":
+        _print_hooks_status(ctx)
+        return
+    if act == "cleanup-project":
+        _cleanup_project_hooks(ctx)
+        return
+    if act in ("install", "uninstall"):
+        target = (ide or "").strip().lower()
+        if target not in ("claude", "codex", "all"):
+            die("нужно: sdd.py hooks install|uninstall --ide claude|codex|all")
+        if act == "install":
+            if target in ("claude", "all"):
+                _install_claude_global_hooks(ctx)
+            if target in ("codex", "all"):
+                _install_codex_global_hooks(ctx)
+        else:
+            if target in ("claude", "all"):
+                _uninstall_claude_global_hooks()
+            if target in ("codex", "all"):
+                _uninstall_codex_global_hooks()
+        return
+    die("неизвестное действие для hooks: допустимо status | install | uninstall | cleanup-project")
+
+
+def install_claude_hooks(ctx: SddContext, vendored: bool = False) -> None:
+    if not vendored and _claude_global_hooks_installed():
+        print(
+            "  глобальные хуки Claude Code уже активны (~/.claude/settings.json: "
+            "SessionStart + UserPromptSubmit + PostToolUse + Stop) — вендоринг в .claude/sdd-power/ не требуется."
+        )
+        print("  (для принудительного проектного вендоринга в чужом CI-окружении передай `--vendored`)")
+        ctx.set_conf("hooks", "global")
+        return
+
     dst = ctx.root / ".claude" / "sdd-power" / "scripts"
     (dst / "hooks").mkdir(parents=True, exist_ok=True)
     for fn in ("sdd.py", "sdd.sh", "common.awk", "validate.awk", "next.awk", "brief.awk"):
@@ -3941,6 +4372,7 @@ def cmd_setup(
     git_mode: str = "",
     adopt: bool = False,
     hooks: bool = False,
+    vendored: bool = False,
     gitignore: bool = False,
 ) -> None:
     if not ctx.assets_dir.is_dir():
@@ -4032,14 +4464,23 @@ def cmd_setup(
         for l in docs_drift(ctx):
             print(l)
 
-    ag_hooks = Path.home() / ".gemini" / "config" / "plugins" / "sdd-power" / "hooks.json"
-    if hooks or ctx.get_conf("hooks") == "on":
-        print("\nХуки (проектные Claude):")
-        install_claude_hooks(ctx)
-    elif ag_hooks.is_file():
-        print("\nХуки Antigravity: активны глобально через плагин sdd-power (SessionStart + PreInvocation + Stop commit-guard).")
+    ag_hooks = _antigravity_plugin_dir() / "hooks.json"
+    cl_global_hooks = _claude_global_hooks_installed()
+    cx_global_hooks = _codex_global_hooks_installed()
+    if hooks or vendored or (ctx.get_conf("hooks") == "on" and not cl_global_hooks):
+        print("\nХуки (Claude Code):")
+        install_claude_hooks(ctx, vendored=vendored)
+    elif ag_hooks.is_file() or cl_global_hooks or cx_global_hooks:
+        active_ides = []
+        if ag_hooks.is_file():
+            active_ides.append("Antigravity")
+        if cl_global_hooks:
+            active_ides.append("Claude Code")
+        if cx_global_hooks:
+            active_ides.append("Codex")
+        print(f"\nГлобальные хуки активны: {', '.join(active_ides)} (статус: `sdd.py hooks status`).")
     else:
-        print("\nХуки не установлены. Предложи пользователю: `sdd.py setup --hooks`.")
+        print("\nГлобальные хуки не установлены. Рекомендуется: `sdd.py hooks install --ide claude` (или `--ide all`).")
 
     print()
     cmd_brief(ctx, hook_mode=False, stack_arg=st)
@@ -4140,10 +4581,14 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
         "mode": "",
         "lang": "",
         "git_mode": "",
+        "ide": "",
         "from_file": "",
         "docs": [],
         "gitignore": False,
         "hooks": False,
+        "vendored": False,
+        "no_validate": False,
+        "validate_verbose": False,
         "force": False,
         "strict": False,
         "hook": False,
@@ -4191,6 +4636,7 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
         "--mode": "mode",
         "--lang": "lang",
         "--git-mode": "git_mode",
+        "--ide": "ide",
         "--from-file": "from_file",
         "--title": "title",
         "--done-text": "done_text",
@@ -4229,6 +4675,9 @@ def parse_args(argv: list[str]) -> tuple[str, dict, list[str]]:
     bool_flags = {
         "--gitignore": "gitignore",
         "--hooks": "hooks",
+        "--vendored": "vendored",
+        "--no-validate": "no_validate",
+        "--validate-verbose": "validate_verbose",
         "--force": "force",
         "--strict": "strict",
         "--hook": "hook",
@@ -4304,6 +4753,7 @@ def main(argv: list[str] | None = None) -> None:
             git_mode=opts["git_mode"],
             adopt=opts["adopt"],
             hooks=opts["hooks"],
+            vendored=opts["vendored"],
             gitignore=opts["gitignore"],
         )
     elif cmd == "init":
@@ -4350,6 +4800,8 @@ def main(argv: list[str] | None = None) -> None:
             date_override=opts["date"],
             position=opts["position"],
             next_step=opts["next_step"],
+            no_validate=opts["no_validate"],
+            validate_verbose=opts["validate_verbose"],
         )
     elif cmd == "decide":
         sup_list = [x.strip() for x in opts["supersedes"].split(",") if x.strip()] if opts["supersedes"] else None
@@ -4363,6 +4815,8 @@ def main(argv: list[str] | None = None) -> None:
             supersedes=sup_list,
             source=opts["source"],
             date_override=opts["date"],
+            no_validate=opts["no_validate"],
+            validate_verbose=opts["validate_verbose"],
         )
     elif cmd == "decisions":
         cmd_decisions(ctx, show_all=opts["all"])
@@ -4399,6 +4853,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_doctor(ctx, fix=opts["fix"])
     elif cmd == "compact":
         cmd_compact(ctx, keep=opts["keep"], days=opts["days"], dry_run=opts["dry_run"])
+    elif cmd == "hooks":
+        cmd_hooks(ctx, action=pos[0] if pos else "status", ide=opts["ide"])
     elif cmd == "promote":
         cmd_promote(ctx, kind=opts["kind"], text=opts["text"], stack_arg=opts["stack"])
     elif cmd == "library":

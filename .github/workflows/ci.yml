@@ -16,10 +16,13 @@ jobs:
       - name: Синтаксис shell и Python скриптов
         run: |
           for f in scripts/sdd.sh scripts/hooks/*.sh tests/run.sh; do bash -n "$f"; done
-          python3 -m py_compile scripts/sdd.py scripts/sync_install.py antigravity/hooks/*.py tests/test_sdd_v5.py
+          python3 -m py_compile scripts/sdd.py scripts/sync_install.py scripts/hooks_core/*.py scripts/hooks_core/adapters/*.py antigravity/hooks/*.py tests/test_sdd_v5.py tests/test_hooks_parity.py
 
       - name: Регрессионные тесты (v5 Python)
         run: python3 tests/test_sdd_v5.py
+
+      - name: Кросс-IDE паритет хуков (v5.3)
+        run: python3 tests/test_hooks_parity.py
 
       - name: Регрессионные тесты (bash/awk)
         run: bash tests/run.sh

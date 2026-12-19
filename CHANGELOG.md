@@ -1,5 +1,31 @@
 # sdd-power — журнал версий
 
+## v5.3 — Кросс-IDE паритет глобальных хуков (`hooks_core`) и оптимизация расхода токенов
+
+Единое zero-dependency Python-ядро хуков для всех трёх IDE (Antigravity, Claude Code, Codex Desktop 0.179+) без вендоринга в проектные репозитории, двусторонняя кросс-IDE синхронизация параллельных сессий и снижение токенного оверхеда почти вдвое.
+
+### Что появилось
+
+- **Единое ядро хуков `scripts/hooks_core/` (Python 3 stdlib, 0 дублирования):**
+  - `hooks_core/state.py` — снимки состояния (`HEAD`, `scoped_head`, `DECISIONS`, `WORKLOG`, `PLAN`), нормализация Windows/Git Bash путей (`/c/...` → `C:/...`), хранилище сессий `~/.claude/sdd-power/state/sessions/` с автоочисткой файлов старше 14 дней, in-process запуск `brief --hook` с конфигурируемым `hook_cap` (`SDD_HOOK_CAP` > `config.yml: hook_cap` > дефолт IDE).
+  - `hooks_core/guard.py` — чистая функция `evaluate_commit_guard(...)` с поддержкой всех 4 режимов `git_mode`, скоупинга вложенных подпроектов `rel_prefix`, архивных `WORKLOG-*.md` и `status: archived`.
+  - **3 тонких адаптера:**
+    - `adapters/antigravity.py` (тонкие 15-строчные шимы в `antigravity/hooks/{session_start,pre_invocation,commit_guard}.py`).
+    - `adapters/claude_code.py` (`SessionStart` включая `source=compact`, `UserPromptSubmit` для кросс-IDE дрейфа, `PostToolUse/Bash` для `commit_guard`, тихий `Stop` для обновления baseline без ложных срабатываний) + встроенная защита от дублирования со старым проектным `.claude/settings.json`.
+    - `adapters/codex.py` (`SessionStart`, `UserPromptSubmit`, `Stop` с защитой от цикла по `stop_hook_active`) — верифицирован живой канареечной пробой на Codex Desktop App (`codex-cli 0.179.0`, `hooks: stable=true`).
+- **Новая CLI-подкоманда `sdd.py hooks`:**
+  - `sdd.py hooks status` — единая таблица статуса хуков по всем 3 IDE + детект устаревших проектных дублей.
+  - `sdd.py hooks install --ide claude|codex|all` — идемпотентная атомарная установка глобальных хуков в `~/.claude/settings.json` и `~/.codex/hooks.json` с обязательным резервным копированием (`*.bak-sdd-YYYYMMDD-HHMMSS`) и сохранностью всех несвязанных настроек.
+  - `sdd.py hooks uninstall --ide claude|codex|all` — чистое удаление только записей `sdd-power`.
+  - `sdd.py hooks cleanup-project [--root DIR]` — безопасное удаление старого вендоринга `.claude/sdd-power/` и записей `sdd-power` из проектного `.claude/settings.json` (не трогая чужие настройки).
+  - `sdd.py setup --hooks` больше не вендорит `.claude/sdd-power/` в проект, если установлены глобальные хуки Claude Code (старый вендоринг доступен только по явному `--vendored`).
+- **Оптимизация расхода токенов (~8.2% → ~4–4.5% стоимости сессии):**
+  - **Встроенная авто-валидация в `sdd.py log` и `sdd.py decide`** — печатает 1 компактную строку (`Валидатор: OK (0 ошибок, 0 предупреждений)` или первые 3 находки), убирая лишний LLM-ход на `sdd.py validate` в хвосте длинной сессии (`--no-validate`, `--validate-verbose`).
+  - **Бюджет `brief --hook`:** дефолт снижен с `15 000` до **`10 500`** символов (Antigravity / Codex) и **`9 500`** (Claude Code) с переопределением `hook_cap:` в `config.yml`; приоритетное ядро (`DECISIONS.md`, `next`, `TIMELINE`, 5 `WORKLOG`) никогда не режется; пустые секции (`LESSONS`/`PATTERNS — пока пусто`) и длинные дисклеймеры в хук-режиме убраны.
+  - В `SKILL.md` (`en/SKILL.md`) и `anchor_block()` закреплены правила экономии токенов: не перечитывать `docs/sdd-power/*` через `read_file`, батчить `sdd.py log` + `git commit` в один ход и не активировать трекинг на задачах в 1–5 шагов.
+
+---
+
 ## v5.2 — 4 режима `git_mode`, read-only `brief`, честный двухшаговый `close`/`tag`, PowerShell `$`-безопасность, `lesson`/`pattern`/`doctor` и скоупинг подпроектов
 
 Обновление по итогам масштабного аудита 22 инстансов `docs/sdd-power` и 751 реальной сессии. Ноль ломающих изменений: новые режимы и защиты автоопределяются из существующих `config.yml`, `.git` и `.gitignore`.

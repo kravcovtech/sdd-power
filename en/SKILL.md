@@ -3,7 +3,7 @@ name: sdd-power
 description: "Discipline for long-running development against existing documentation, with persistent tracking (PLAN, WORKLOG, TIMELINE, LESSONS, PATTERNS, stages/ under docs/sdd-power/), a validator, a session-start state digest, a base of mistakes and verified solutions, and critical verification of the documentation itself. Use ALWAYS when the user says \"initialize the project\", \"set up sdd-power\", \"/sdd-power init\", \"start development from the docs/from the spec\", \"continue development\", \"where did we stop\", \"what is done and what is left\", \"check against the plan\", \"update the plan and the log\", \"check the tracking\", \"close the stage\", \"record a lesson/decision\"; mentions PLAN.md, WORKLOG.md, TIMELINE.md, LESSONS.md, PATTERNS.md, stages/ or docs/sdd-power; complains that the documentation is stale or diverges from the code; starts multi-session development. Trigger without explicit words too, if the project has docs/sdd-power, an sdd-power anchor in CLAUDE.md, or an \"sdd-power: digest\" summary in context. Do NOT use for one-off small fixes within a single session, or for writing a spec from scratch."
 ---
 
-# SDD Power v5.2
+# SDD Power v5.3
 
 A skill for long-running development against existing documentation. It treats three problems:
 
@@ -13,7 +13,12 @@ A skill for long-running development against existing documentation. It treats t
 
 **The main rule: the tracking exists on disk or it doesn't exist at all.** A plan in the chat disappears with the session; the work isn't done until the files are in `docs/sdd-power/`. That's why the infrastructure is deployed **as the first action** — before studying the docs, the plan and the questions.
 
-**Economy without losing precision.** Project state is read through the `brief` digest (≈ one third of the volume of reading the files in full). The whole of PLAN.md — only when planning, re-syncing and closing a stage. Rules whose violation can be caught mechanically live in the validator and the hooks, not in prose.
+**Economy without losing precision.** Project state is read through the `brief` digest with per-section quotas (`hook_cap`: `10 500` in Antigravity/Codex, `9 500` in Claude Code, overridable via `hook_cap:` in `config.yml`; empty `LESSONS`/`PATTERNS` sections are omitted in hook mode). Read full `PLAN.md` only when planning, re-syncing, or closing a stage.
+
+**Three token-saving rules:**
+1. **Do NOT re-read `docs/sdd-power/*` via `read_file`** when the `brief` digest already delivered the needed section.
+2. **Batch step closeout in one turn:** run `sdd.py log --done ... --position ...` (which already runs compact auto-validation — no separate `validate` turn needed) together with `git commit` in a single round.
+3. **Payback threshold:** do NOT activate `sdd-power` for 1–5 step one-off questions/fixes (~15% pure overhead on tiny sessions).
 
 **Language of the tracking files.** The scripts parse both the English field labels of these templates and the Russian ones of the root skill, so an English project validates as it should. Diagnostics from `sdd.sh` (`brief`, `validate`) are printed in Russian — read them as data; everything you write into the tracking files stays English, after the templates in `assets/`.
 
@@ -40,10 +45,11 @@ It deploys `docs/sdd-power/`, places an anchor in CLAUDE.md and AGENTS.md, detec
 | Command | When |
 |---|---|
 | `brief` | at the start of every session and after `/compact` (strictly read-only in working tree): engine path, tracking checks, active & `locked` `DECISIONS.md`, documentation drift, commits that bypassed tracking, current stage & next task, open plan items, last 5 `WORKLOG` entries with decisions, newest `LESSONS`, `PATTERNS`, `_common` + stack libraries |
-| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001] [--json-stdin]` | chronological decision & invariant ledger in `DECISIONS.md` (assigns `D-NNN` + timestamp, marks replaced rows `superseded by D-NNN`); view with `decisions [--all]` |
-| `validate` | the full list of findings (including `DECISIONS.md`, `stage/<ID>` git tags only for committed closes in `tracked` mode, mega-rule & TIMELINE length checks, duplicate `.agents/` overrides); after manual edits and before closing a stage |
+| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001] [--no-validate] [--json-stdin]` | chronological decision & invariant ledger in `DECISIONS.md` + built-in 1-line auto-validation (assigns `D-NNN` + timestamp, marks replaced rows `superseded by D-NNN`); view with `decisions [--all]` |
+| `validate` | the full list of findings (after manual edits and before closing a stage; `log` and `decide` already run compact auto-validation inline) |
 | `next` | the current stage (supports alphanumeric IDs like `4B`, `3A.1`), its DoD, the next task (skips deferred `[-]` tasks/stages, flags stale stage focus) |
-| `log --title "..." --done-text "..." [--decisions "..."] [--tasks "1.1,51.1-51.5"] [--ops] [--position "..."] [--commit with-code\|<sha>\|none] [--json-stdin]` | atomic chronological UTF-8 LF insert into `WORKLOG.md` (aliases `--did`/`--summary`/`--what`/`--checks`/`--checked`/`--closed`/`--task`, expands ranges `51.1-51.5`, `--ops` for operational/audit entries without false "outside plan" warnings) + updates `PLAN.md` dates/`[x]` (and `TIMELINE.md` when `--position` is given) |
+| `log --title "..." --done-text "..." [--decisions "..."] [--tasks "1.1,51.1-51.5"] [--ops] [--position "..."] [--commit with-code\|<sha>\|none] [--no-validate] [--json-stdin]` | atomic chronological UTF-8 LF insert into `WORKLOG.md` + built-in 1-line auto-validation + updates `PLAN.md` dates/`[x]` (and `TIMELINE.md` when `--position` is given) |
+| `hooks status\|install\|uninstall\|cleanup-project [--ide claude\|codex\|all]` | manage global zero-vendoring Python hooks (`scripts/hooks_core/`) across Antigravity, Claude Code (`~/.claude/settings.json`), and Codex (`~/.codex/hooks.json`), or clean up legacy project `.claude/sdd-power/` vendoring |
 | `lesson --rule "..." --reason "..." [--section "General"] [--json-stdin]` · `pattern --signal "..." --solution "..." --sample "..." --verified "..." [--json-stdin]` | atomic write helpers for `LESSONS.md` (checks ≤ 650 chars, balanced backticks, 20/20 KB budget) and `PATTERNS.md` (verifies sample exists and 25/10 KB budget) |
 | `close <ID> <slug> [--commit] [--force] [--no-tag]` · `tag <ID> [--force]` | two-phase honest stage-close pipeline: (1) creates template and exits with code 2 if `stages/<ID>-<slug>.md` is missing or still has `<...>` placeholders; (2) archives tasks, updates `TIMELINE`, prunes `.bak/`, runs `validate`, and never tags old `HEAD` — use `--commit` to commit `docs/sdd-power/` and tag the new `HEAD`, or commit manually then run `sdd.py tag <ID>` |
 | `doctor [--fix]` | diagnoses and safely fixes (`--fix` with `.bak/` backups): `WORKLOG.md` date inversions, stale `PLAN`/`TIMELINE` header dates, snapshot date drift, missing `DECISIONS.md`, legacy `.seen-commit` migration, excess `.bak/` |
@@ -55,7 +61,11 @@ It deploys `docs/sdd-power/`, places an anchor in CLAUDE.md and AGENTS.md, detec
 
 Options: `--root DIR` (the git root by default), `--git-mode tracked|local-only|team-github|none`, `--adopt` (adopt an existing project/fork mid-flight), `--code remote` (code lives only on a server), `--docs` may repeat (a file with spaces, or outside the project, goes in its own option), `--gitignore` (adds `docs/sdd-power/` to root `.gitignore` + sets `git_mode: local-only`), `--strict` (exit code 1 on errors — for CI).
 
-**Hooks (`setup --hooks`) — offer them to the user on the first `setup` if they aren't installed.** Without them, the digest and the commit check rest on discipline alone — and in projects without hooks the tracking drifted from the work fastest; `brief` keeps reminding while they're missing. They copy the scripts into the project's `.claude/sdd-power/` and register in `.claude/settings.json`: **SessionStart** — the `brief` digest lands in context by itself at the start of a session and after `/compact` (don't run it again); **PostToolUse on git commit** — if a commit isn't accompanied by a WORKLOG entry carrying its SHA, or entries since the previous commit are still marked "not committed", the hook returns the reason, and you add the entry or fill in the SHA. A housekeeping commit without an entry — put `[skip-sdd]` in the message.
+**Global cross-IDE hooks (`scripts/hooks_core/` — zero vendored files in projects):**
+- **Antigravity:** bundled globally in plugin `hooks.json` (`SessionStart`, `PreInvocation`, `Stop`).
+- **Claude Code:** install once globally with `sdd.py hooks install --ide claude` (`~/.claude/settings.json`: `SessionStart`, `UserPromptSubmit`, `PostToolUse/Bash`, `Stop`). Automatically deduplicates legacy project `.claude/settings.json`; remove old project vendoring with `sdd.py hooks cleanup-project`. (`setup --hooks` no longer vendors `.claude/sdd-power/` when global hooks are active; pass `--vendored` explicitly if needed for external CI.)
+- **Codex (Desktop 0.179+):** install once globally with `sdd.py hooks install --ide codex` (`~/.codex/hooks.json`: `SessionStart`, `UserPromptSubmit`, `Stop`; confirm trust once in Codex `/hooks`).
+- Check all 3 IDEs at any time via `sdd.py hooks status`. Cross-IDE parallel sessions automatically detect each other's commits, `DECISIONS.md`, `WORKLOG.md`, and `PLAN.md` changes before editing code.
 
 **The gate.** The first reply in a session contains the output of `setup` or `brief` (or builds on the hook's digest). No output — you talked about the infrastructure instead of deploying it. If CLAUDE.md has the sdd-power anchor but there's no hook digest in context, or it says "digest NOT built" — run `brief` manually and tell the user the hook didn't fire: a missing digest is a failure, not an empty project.
 

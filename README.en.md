@@ -6,7 +6,7 @@ A Claude Code skill: discipline for long-running development against existing pr
 
 It's for work that doesn't fit in a single session: the agent comes back to the project a week later with an empty context and has to understand within a minute what's done, what's left, why a particular decision was made, and which rakes have already been stepped on here.
 
-**Version 5.2** — fast zero-dependency Python engine `scripts/sdd.py` (+ POSIX fallback `sdd.sh`), chronological locked-decision ledger `DECISIONS.md`, cross-session sync (`PreInvocation` + `/compact`), 4 Git modes (`tracked`/`local-only`/`team-github`/`none`), strictly read-only `brief` with per-branch/worktree bookmarks, two-phase `close`/`tag`, write helpers (`log`/`decide`/`lesson`/`pattern`/`doctor`/`compact`), PowerShell `$`-safe `--json-stdin` input, and mid-project adoption (`setup --adopt`). See also the [demo project](examples/demo-project-en), [CI check](examples/ci), and [CHANGELOG.md](CHANGELOG.md).
+**Version 5.3** — **100% cross-IDE global Python hooks parity** (`scripts/hooks_core/` for Antigravity, Claude Code, and Codex Desktop 0.179+: `SessionStart` + `/compact`, bidirectional cross-IDE parallel-session drift detection, and `commit_guard` with zero project vendoring), `sdd.py hooks status|install|uninstall|cleanup-project`, and **token-overhead optimization** (built-in auto-validation in `log`/`decide`, tighter `brief --hook` caps `10 500`/`9 500`, empty-section omission). Built on v5.2 (`sdd.py`, `DECISIONS.md`, 4 `git_mode`s, read-only `brief`, two-phase `close`/`tag`, `--json-stdin`, `doctor`). See also the [demo project](examples/demo-project-en), [CI check](examples/ci), and [CHANGELOG.md](CHANGELOG.md).
 
 ## The three problems it solves
 
@@ -39,7 +39,7 @@ The decisions that separate this from "keep a TODO file":
 - **The infrastructure is deployed as the first action** — before studying the docs, before the plan, before the questions. The first reply of a session contains the output of `setup` or `brief`: talking about created files does not substitute for created files.
 - **A session starts with a digest, not with reading everything.** `brief` returns the tracking problems, documentation drift, commits that bypassed the tracking, the current stage, the next task, lessons and solutions for roughly one third of the volume of reading the files in full. The whole of PLAN.md is opened when planning, re-syncing and closing a stage.
 - **Rules that can be checked mechanically became a check.** `validate` parses the content: a stage without a DoD, a stage in the plan without a TIMELINE row, "completed" without a summary, an `[x]` task whose number is never mentioned in WORKLOG, work outside the plan, dates out of sync, knowledge-base budgets in kilobytes. Errors are fixed before any code; warnings are triaged.
-- **Hooks make the discipline unskippable.** `setup --hooks` installs SessionStart (the digest arrives in context by itself) and PostToolUse on `git commit` (a commit without a WORKLOG entry carrying its SHA returns the reason). The rule "update the tracking together with the code" was broken as prose in every project.
+- **Global hooks make the discipline unskippable across all 3 IDEs.** `sdd.py hooks install --ide claude|codex|all` installs global Python hooks (`SessionStart`, cross-IDE parallel-session drift detection, and `commit_guard`) with zero vendored `.claude/sdd-power/` files in project repos. Check parity via `sdd.py hooks status` and remove legacy project vendoring via `sdd.py hooks cleanup-project`.
 - **Nothing enters the knowledge base without proof.** A rule in LESSONS carries a reason linking to WORKLOG, a commit or a discrepancy; a solution in PATTERNS carries a sample in the code (`path:line` or a SHA) and what verified it. A solution ending up in the final code proves nothing by itself; "several things changed at once" is `unclear` and does not go into the base.
 - **The strongest form of consolidation is turning a rule into a check.** What a test, a linter or CI can catch shouldn't live as text betting on a future session's memory.
 - **Documentation drift is caught by hashes.** `snapshot` records the paths and SHA-256 of the docs; every session `brief` says which file changed and demands a plan re-sync.
@@ -78,6 +78,9 @@ python -X utf8 "$SDD" pattern --signal "..." --solution "..." --sample "a.py:10"
 python -X utf8 "$SDD" close 2 auth --commit      # two-phase stage close + commit docs/sdd-power/ + tag stage/2
 python -X utf8 "$SDD" tag 2                      # create stage/2 tag after manual close commit
 python -X utf8 "$SDD" doctor --fix               # auto-fix date inversions, stale headers, legacy .seen-commit
+python -X utf8 "$SDD" hooks status               # global hooks parity across Antigravity / Claude Code / Codex
+python -X utf8 "$SDD" hooks install --ide all    # install global hooks into ~/.claude/settings.json & ~/.codex/hooks.json
+python -X utf8 "$SDD" hooks cleanup-project      # remove legacy project .claude/sdd-power/ vendoring safely
 python -X utf8 "$SDD" compact                    # rotate old WORKLOG entries and closed PLAN table rows
 python -X utf8 "$SDD" snapshot --docs "docs/spec.md"   # record a documentation snapshot
 python -X utf8 "$SDD" promote --kind pattern --stack _common --text "…"   # raise into shared library

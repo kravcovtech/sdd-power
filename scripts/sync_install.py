@@ -2,16 +2,18 @@
 """Sync sdd-power from canonical repo (C:/claude/gitpublisher/sdd-power) to all IDEs and en/scripts.
 
 Targets:
-  - en/scripts/ (byte-for-byte mirror inside repo)
+  - en/scripts/ (byte-for-byte mirror inside repo, including hooks_core/)
   - ~/.gemini/config/plugins/sdd-power/ (Antigravity plugin: plugin.json, hooks.json, hooks/, skills/sdd-power/)
-  - ~/.claude/skills/sdd-power/ (Claude Code global skill)
-  - ~/.codex/skills/sdd-power/ (Codex global skill)
+  - ~/.claude/skills/sdd-power/ (Claude Code global skill + scripts/hooks_core/)
+  - ~/.codex/skills/sdd-power/ (Codex global skill + scripts/hooks_core/)
+  - Optional: --install-hooks [claude|codex|all] to register global IDE hooks via sdd.py hooks install
   - Optional: --projects <dir1> <dir2> ... to refresh stale vendored .claude/sdd-power/scripts/
 """
 
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,7 +22,7 @@ def copy_tree_clean(src: Path, dst: Path) -> int:
     dst.mkdir(parents=True, exist_ok=True)
     count = 0
     for item in src.rglob("*"):
-        if "__pycache__" in item.parts:
+        if "__pycache__" in item.parts or item.suffix == ".pyc":
             continue
         rel = item.relative_to(src)
         target = dst / rel
@@ -33,7 +35,7 @@ def copy_tree_clean(src: Path, dst: Path) -> int:
     return count
 
 
-def sync_repo(repo_root: Path, project_dirs: list[Path]) -> None:
+def sync_repo(repo_root: Path, project_dirs: list[Path], install_hooks_ide: str = "") -> None:
     home = Path.home()
     scripts_src = repo_root / "scripts"
     en_scripts = repo_root / "en" / "scripts"
@@ -45,7 +47,7 @@ def sync_repo(repo_root: Path, project_dirs: list[Path]) -> None:
         if si_en.is_file():
             si_en.unlink()
             n -= 1
-        print(f"en/scripts/: synced {n} files")
+        print(f"en/scripts/: synced {n} files (including hooks_core/)")
 
     # 2. Sync Antigravity plugin (~/.gemini/config/plugins/sdd-power)
     ag_dst = home / ".gemini" / "config" / "plugins" / "sdd-power"
@@ -87,22 +89,46 @@ def sync_repo(repo_root: Path, project_dirs: list[Path]) -> None:
         vend = proj / ".claude" / "sdd-power" / "scripts"
         if vend.is_dir():
             n_v = copy_tree_clean(scripts_src, vend)
-            # Remove sync_install.py from project vendored scripts (only belongs in skill)
             si = vend / "sync_install.py"
             if si.is_file():
                 si.unlink()
                 n_v -= 1
             print(f"Vendored scripts ({proj.name}): updated {n_v} files")
 
+    # 6. Optionally install global IDE hooks
+    if install_hooks_ide:
+        sdd_py = repo_root / "scripts" / "sdd.py"
+        if sdd_py.is_file():
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", str(sdd_py), "hooks", "install", "--ide", install_hooks_ide],
+                check=False,
+            )
+            if proc.returncode != 0:
+                sys.exit(proc.returncode)
+
 
 def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     args = sys.argv[1:]
     projs: list[Path] = []
-    if "--projects" in args:
-        idx = args.index("--projects")
-        projs = [Path(p) for p in args[idx + 1 :]]
-    sync_repo(repo_root, projs)
+    install_ide = ""
+    i = 0
+    while i < len(args):
+        if args[i] == "--projects":
+            i += 1
+            while i < len(args) and not args[i].startswith("--"):
+                projs.append(Path(args[i]))
+                i += 1
+        elif args[i] == "--install-hooks":
+            if i + 1 < len(args) and not args[i + 1].startswith("--"):
+                install_ide = args[i + 1]
+                i += 2
+            else:
+                install_ide = "claude"
+                i += 1
+        else:
+            i += 1
+    sync_repo(repo_root, projs, install_hooks_ide=install_ide)
 
 
 if __name__ == "__main__":
