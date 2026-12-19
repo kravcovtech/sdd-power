@@ -8,14 +8,14 @@ function sid(s,   t, p) {
   p = (index(s, "## Этап ") == 1) ? "## Этап " : ((index(s, "## Stage ") == 1) ? "## Stage " : "")
   if (p == "") return ""
   t = substr(s, length(p) + 1)
-  if (!match(t, /^[0-9]+([.-][0-9]+)*\./)) return ""
+  if (!match(t, /^[0-9]+([.-][0-9]+)*[A-Za-z]?\./)) return ""
   return substr(t, 1, RLENGTH - 1)
 }
-function parent(n,   k) { k = n; sub(/\.[0-9]+$/, "", k); return k }
-# номера задач в тексте: N.M[.K], не после «§», букв, цифр, точки (версии и разделы доки не в счёт)
+function parent(n,   k) { k = n; sub(/\.[0-9]+[A-Za-z]?$/, "", k); return k }
+# номера задач в тексте: N.M[.K] (включая 4B.1), не после «§», букв, цифр, точки (версии и разделы доки не в счёт)
 function tokens(line, out,   tmp, tok, pre, n) {
   n = 0; tmp = line
-  while (match(tmp, /[0-9]+(\.[0-9]+)+/)) {
+  while (match(tmp, /[0-9]+[A-Za-z]?(\.[0-9]+[A-Za-z]?)+/)) {
     tok = substr(tmp, RSTART, RLENGTH)
     pre = (RSTART > 1) ? substr(tmp, RSTART - 1, 1) : ""
     if (!(RSTART > 2 && substr(tmp, RSTART - 2, 2) == "§") && pre !~ /[0-9A-Za-z_.]/) out[++n] = tok
@@ -38,7 +38,7 @@ function stagewords(s, out,   n, tmp, k, pre, rest) {
     tmp = rest
     if (pre != "э" && pre != "Э") continue
     rest = substr(rest, 1, 40)
-    while (match(rest, /^[^0-9]*[0-9]+(\.[0-9]+)*/)) {
+    while (match(rest, /^[^0-9]*[0-9]+([.-][0-9]+)*[A-Za-z]?/)) {
       if (RSTART != 1) break
       if (substr(rest, 1, RLENGTH) ~ /[;:(]/) break
       out[++n] = substr(rest, 1, RLENGTH); sub(/^[^0-9]*/, "", out[n])
@@ -53,7 +53,7 @@ function stagewords(s, out,   n, tmp, k, pre, rest) {
     tmp = rest
     if (pre != "s" && pre != "S") continue
     rest = substr(rest, 1, 40)
-    while (match(rest, /^[^0-9]*[0-9]+([.][0-9]+)*/)) {
+    while (match(rest, /^[^0-9]*[0-9]+([.-][0-9]+)*[A-Za-z]?/)) {
       if (RSTART != 1) break
       if (substr(rest, 1, RLENGTH) ~ /[;:(]/) break
       out[++n] = substr(rest, 1, RLENGTH); sub(/^[^0-9]*/, "", out[n])

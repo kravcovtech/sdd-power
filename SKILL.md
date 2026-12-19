@@ -3,7 +3,7 @@ name: sdd-power
 description: "Дисциплина разработки по существующей документации с персистентным трекингом (PLAN, DECISIONS, WORKLOG, TIMELINE, LESSONS, PATTERNS, stages/ в docs/sdd-power/), быстрым Python-ядром sdd.py, хронологическим реестром закреплённых решений, валидатором, автосводкой, межсессионной синхронизацией и критической проверкой документации. Используй ВСЕГДА, когда пользователь говорит «инициализируй проект», «подключи sdd-power», «/sdd-power init», «начни разработку по документации/по ТЗ», «продолжи разработку», «где мы остановились», «что сделано, что осталось», «сверься с планом», «обнови план и лог», «проверь трекинг», «закрой этап», «запиши урок/решение»; упоминает PLAN.md, DECISIONS.md, WORKLOG.md, TIMELINE.md, LESSONS.md, PATTERNS.md, stages/ или docs/sdd-power; жалуется, что документация устарела или расходится с кодом; начинает многосессионную разработку. Триггерься и без явных слов, если в проекте есть docs/sdd-power, якорь sdd-power в AGENTS.md/GEMINI.md/CLAUDE.md или в контексте сводка «sdd-power: сводка». НЕ используй для разовых мелких правок в одну сессию и для написания ТЗ с нуля."
 ---
 
-# SDD Power v5.1
+# SDD Power v5.2
 
 Скилл для длительной разработки по существующей документации. Решает четыре проблемы:
 
@@ -29,25 +29,40 @@ description: "Дисциплина разработки по существую�
 
 **Инициализация проекта** (идемпотентна, старые файлы подбирает, чужие не трогает):
 ```powershell
-python $SDD setup --name "<проект>" --docs "docs/ТЗ.md" --stack "python, postgres"
+python -X utf8 $SDD setup --name "<проект>" --docs "docs/ТЗ.md" --stack "python, postgres" [--git-mode tracked|local-only|team-github|none] [--adopt]
 ```
-Разворачивает `docs/sdd-power/`, ставит якорь в `CLAUDE.md` и `AGENTS.md` (плюс `GEMINI.md`, если есть), определяет стек, фиксирует снимок доки (или печатает кандидатов) и выводит сводку.
+Разворачивает `docs/sdd-power/`, ставит якорь в `CLAUDE.md` и `AGENTS.md` (плюс `GEMINI.md`, если есть), определяет стек и `git_mode`, фиксирует снимок доки (или печатает кандидатов) и выводит сводку (строго read-only в рабочем дереве: закладка коммитов хранится в `<git-dir>/sdd-power/`).
+
+**4 режима Git (`git_mode` в `config.yml`, автоопределяется):**
+- `tracked` (дефолт для соло/обычного git) — `docs/sdd-power/` в Git, атомарный коммит с кодом, теги `stage/<ID>` после коммита закрытия.
+- `local-only` (форки, чужие репо, чистые PR) — трекинг вне Git (пишет в `.git/info/exclude`, 0 следов в `.gitignore` и PR; автоопределяется и для проектов с `docs/sdd-power/` в `.gitignore`), без тегов `stage/*`, `commit_guard` принимает свежую запись `WORKLOG`.
+- `team-github` (командный трекинг в ветках/PR) — в Git, без тегов `stage/*`, per-branch закладка, усиленный контроль merge-конфликтов `WORKLOG`/`DECISIONS`/`TIMELINE`.
+- `none` (проект без Git или `git_mode: none`) — теги, закладка и SHA-проверки отключены.
 
 | Команда | Когда |
 |---|---|
-| `brief` | старт сессии и после `/compact`: путь к движку, проверки, `DECISIONS.md` (все `active`/`locked`), дрейф доки, коммиты мимо трекинга, текущий этап, открытое, 5 последних `WORKLOG` с решениями, новейшие `LESSONS`, `PATTERNS`, библиотека (`_common` + стеки) |
-| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001] [--source "..."]` | **хронологическая фиксация решения в `DECISIONS.md`** (присваивает `D-NNN` + дату/время, помечает старое как `superseded by D-NNN`); просмотр: `sdd.py decisions [--all]` |
-| `validate` | полный разбор ошибок/предупреждений (включая `DECISIONS.md`, теги `stage/<ID>`, мега-правила, длину `TIMELINE`, дубли `.agents/`); после правок и перед закрытием этапа |
-| `next` | текущий этап, DoD, следующая задача (пропускает отложенные `[-]`, предупреждает при устаревшем фокусе) |
-| `log --title "..." --done-text "..." [--decisions "..."] [--done 1.1] [--position "..."] [--commit with-code\|<sha>]` | **атомарная запись в `WORKLOG.md`** в хронологическом порядке (UTF-8 LF, запрет пустых заглушек и неизвестных флагов) + обновление даты/чекбоксов `PLAN` (и `TIMELINE` при `--position`) |
-| `close <ID> <slug>` | **единое закрытие этапа**: `stage` → `archive-tasks` → `git tag stage/<ID>` → строка в `TIMELINE` → чистка `.bak/` (последние 5) → `validate` |
+| `brief` | старт сессии и после `/compact` (read-only в рабочем дереве): путь к движку, проверки, `DECISIONS.md` (все `active`/`locked`), дрейф доки, коммиты мимо трекинга, текущий этап, открытое, 5 последних `WORKLOG` с решениями, новейшие `LESSONS`, `PATTERNS`, библиотека (`_common` + стеки) |
+| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001] [--source "..."] [--json-stdin]` | **хронологическая фиксация решения в `DECISIONS.md`** (присваивает `D-NNN` + дату/время, помечает старое как `superseded by D-NNN`); просмотр: `sdd.py decisions [--all]` |
+| `validate` | полный разбор ошибок/предупреждений (включая `DECISIONS.md`, теги `stage/<ID>` только для закоммиченного закрытия в `tracked`, мега-правила, длину `TIMELINE`, дубли `.agents/`); после правок и перед закрытием этапа |
+| `next` | текущий этап (включая буквенно-цифровые ID `4B`, `3A.1`), DoD, следующая задача (пропускает отложенные `[-]`, предупреждает при устаревшем фокусе) |
+| `log --title "..." --done-text "..." [--decisions "..."] [--tasks "1.1,51.1-51.5"] [--ops] [--position "..."] [--commit with-code\|<sha>\|none] [--json-stdin]` | **атомарная запись в `WORKLOG.md`** в хронологическом порядке (UTF-8 LF, алиасы `--did`/`--summary`/`--what`/`--checks`/`--checked`/`--closed`/`--task`, авторазворот диапазонов `51.1-51.5`, флаг `--ops` для операционных/аудитных записей без ложного warning «вне плана») + обновление даты/чекбоксов `PLAN` (и `TIMELINE` при `--position`) |
+| `lesson --rule "..." --reason "..." [--section "Общее"] [--json-stdin]` · `pattern --signal "..." --solution "..." --sample "..." --verified "..." [--json-stdin]` | атомарные write-хелперы для `LESSONS.md` (проверка ≤ 650 символов, парности бэктиков и бюджета 20/20 КБ) и `PATTERNS.md` (проверка существования образца и бюджета 25/10 КБ) |
+| `close <ID> <slug> [--commit] [--force] [--no-tag]` · `tag <ID> [--force]` | **двухшаговое честное закрытие этапа**: (1) если саммари `stages/<ID>-<slug>.md` нет или в нём остались заглушки `<...>` — создаёт шаблон и выходит с `exit 2` без архивации и тега; (2) после заполнения саммари переносит состав, обновляет `TIMELINE`, чистит `.bak/`, прогоняет `validate` и НЕ вешает тег на старый `HEAD` — либо сразу `--commit` (коммитит только `docs/sdd-power/` и тегает новый `HEAD`), либо коммит + `sdd.py tag <ID>` |
+| `doctor [--fix]` | диагностика и безопасная починка (`--fix` с бэкапом в `.bak/`): инверсии дат `WORKLOG.md`, устаревшие шапки `PLAN`/`TIMELINE`, расхождение даты снимка, отсутствующий `DECISIONS.md`, перенос legacy `.seen-commit` в `<git-dir>/sdd-power/`, чистка `.bak/` |
 | `compact [--keep 50] [--days 60]` | ротация старых записей `WORKLOG.md` в `archive/WORKLOG-YYYY.md` и закрытых строк таблиц `PLAN.md` в `archive/PLAN-closed.md` (когда `WORKLOG > 150 КБ`) |
 | `snapshot --docs "…"` | зафиксировать снимок доки (после ре-синхронизации — заново) |
-| `promote --kind lesson\|pattern --text "…" [--stack _common\|<стек>]` · `library` | общая кросс-проектная библиотека (`_common` для Windows/верификации/LLM или конкретный стек) |
+| `promote --kind lesson\|pattern --text "…" [--stack _common\|<стек>] [--json-stdin]` · `library` | общая кросс-проектная библиотека (`_common` для Windows/верификации/LLM или конкретный стек) |
 
-Ключи: `--root DIR`, `--code remote` (код только на сервере), `--docs` (повторяется), `--gitignore`, `--strict` (код 1 при ошибках — для CI), `--mode tickets`, `--lang ru|en`, `--hooks` (проектные хуки Claude Code). Архивный подпроект — `status: archived` в `config.yml` (хуки и валидатор молчат).
+**PowerShell `$`-безопасный ввод (`--json-stdin` / `--from-file`):** если текст содержит `$5`, `$var`, кавычки или спецсимволы (чтобы PowerShell не съел `$5` внутри `"..."`), передавай JSON через single-quoted here-string в `log`, `decide`, `lesson`, `pattern`, `promote`:
+```powershell
+@'
+{"topic": "Оплата", "decision": "Мин. пополнение $5, комиссия 5%", "lock": true}
+'@ | python -X utf8 $SDD decide --json-stdin
+```
 
-**Хуки:** в Antigravity встроены глобально (`hooks/session_start.py` запускает `sdd.py` in-process с бюджетом 15k; `hooks/pre_invocation.py` на `PreInvocation` при `invocationNum == 0` ловит внешние правки параллельных сессий и автоматически восстанавливает сводку после `/compact`; `hooks/commit_guard.py` проверяет коммиты за последние 30 минут, обновляет per-session снимок, поддерживает вложенные подпроекты и не шумит на чисто трекинговых коммитах `docs/sdd-power/*`). В Claude Code ставятся `setup --hooks`. Не держи локальных копий `.agents/skills/sdd-power` и секции `sdd-power` в `.agents/hooks.json` — они перекрывают глобальный плагин и вызывают дубли хуков.
+Ключи: `--root DIR`, `--git-mode tracked|local-only|team-github|none`, `--adopt` (вход в середину живого проекта/форка), `--code remote` (код только на сервере), `--docs` (повторяется), `--gitignore` (запись в корневой `.gitignore` + `git_mode: local-only`), `--strict` (код 1 при ошибках — для CI), `--mode tickets`, `--lang ru|en`, `--hooks` (проектные хуки Claude Code). Архивный подпроект — `status: archived` в `config.yml` (хуки и валидатор молчат).
+
+**Хуки:** в Antigravity встроены глобально (`hooks/session_start.py` запускает `sdd.py` in-process с бюджетом 15k; `hooks/pre_invocation.py` на `PreInvocation` при `invocationNum == 0` ловит внешние правки параллельных сессий со скоупингом вложенных подпроектов и автоматически восстанавливает сводку после `/compact`; `hooks/commit_guard.py` учитывает `git_mode` включая `local-only`/`none`, скоупит вложенные подпроекты, проверяет коммиты за 30 минут и не шумит на `docs/sdd-power/*`). В Claude Code ставятся `setup --hooks`. Не держи локальных копий `.agents/skills/sdd-power` и секции `sdd-power` в `.agents/hooks.json` — они перекрывают глобальный плагин и вызывают дубли хуков.
 
 **Гейт.** Первый ответ в сессии содержит вывод `setup`/`brief` или опирается на сводку хука. Если в проекте есть якорь `sdd-power`, а сводки нет или пришло «сводка НЕ построена» — запусти `sdd.py brief` вручную и сообщи пользователю о сбое хука.
 
@@ -113,9 +128,9 @@ python $SDD setup --name "<проект>" --docs "docs/ТЗ.md" --stack "python,
 
 Все активные задачи этапа `[x]` (отложенные переведены в `[-]` или перенесены, ждущие срока — в «Наблюдения») → прочитай `references/stage-close.md`:
 1. Прогони **DoD этапа целиком** до зелёного.
-2. Проведи **верификацию** (полнота / корректность / когерентность) и заполни содержательные разделы `stages/<ID>-<slug>.md` (включая вердикты `помогло` / `навредило` / `нет эффекта` / `неясно` и «Факт vs Оценка»).
-3. Пополни `LESSONS.md` / `PATTERNS.md` и подними универсальные правила через `sdd.py promote --stack _common|<стек>`.
-4. Выполни **`sdd.py close <ID> <slug>`** — скрипт сам перенесёт состав этапа, поставит git-тег `stage/<ID>`, обновит `TIMELINE.md`, подчистит `.bak/` и прогонит `validate`.
+2. Проведи **верификацию** (полнота / корректность / когерентность): создай шаблон саммари `sdd.py stage <ID> <slug>` (или первый вызов `sdd.py close <ID> <slug>` создаст шаблон и вернёт `exit 2`) и полностью заполни `stages/<ID>-<slug>.md` (включая вердикты `помогло` / `навредило` / `нет эффекта` / `неясно` и «Факт vs Оценка»).
+3. Пополни `LESSONS.md` (`sdd.py lesson`) / `PATTERNS.md` (`sdd.py pattern`) и подними универсальные правила через `sdd.py promote --stack _common|<стек>`.
+4. Выполни **`sdd.py close <ID> <slug> --commit`** (коммитит только `docs/sdd-power/` и ставит `git tag stage/<ID>` на **новый** `HEAD` в режиме `tracked`), либо **`sdd.py close <ID> <slug>`** → `git add docs/sdd-power/ && git commit ...` → **`sdd.py tag <ID>`**. В режимах `local-only` / `team-github` / `none` теги `stage/*` не создаются и не требуются.
 
 ---
 

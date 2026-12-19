@@ -102,7 +102,7 @@ def find_stale_uncommitted(worklog_text: str, prev_ts: str) -> str:
         if not header:
             return
         if re.search(r"не коммит|not committed", commit_line, re.I) and not re.search(
-            r"не коммитилось:|not committed:|сервер|server|вне git|outside git|без git|no git|gitignore|remote",
+            r"не коммитилось:|not committed:|сервер|server|вне git|outside git|без git|no git|gitignore|remote|локальн|local tracking",
             commit_line,
             re.I,
         ):
@@ -175,6 +175,11 @@ def main() -> None:
         print("{}")
         return
 
+    gmode = st.get_git_mode(troot)
+    if gmode == "none":
+        print("{}")
+        return
+
     wl = troot / "docs" / "sdd-power" / "WORKLOG.md"
     ct_str = run_git(git_root, "log", "-1", "--format=%ct")
     if not ct_str:
@@ -196,33 +201,6 @@ def main() -> None:
         print("{}")
         return
 
-    sha_out = run_git(git_root, "rev-parse", "--short=7", "HEAD")
-    if not sha_out:
-        print("{}")
-        return
-    sha = sha_out.strip()
-
-    try:
-        wl_text = wl.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        print("{}")
-        return
-
-    prev_ts = (run_git(git_root, "log", "-1", "--skip=1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M") or "").strip()
-    stale = find_stale_uncommitted(wl_text, prev_ts)
-    if stale:
-        out = {
-            "decision": "continue",
-            "reason": (
-                f"sdd-power: коммит {sha} сделан, а записи WORKLOG после предыдущего коммита "
-                f"помечены «не коммитилось» ({stale}). Если их работа вошла в этот коммит — "
-                f"замени в поле «Коммит» на `{sha}` (единственная разрешённая правка старой записи). "
-                "Если работа правда вне git — поясни: «не коммитилось: <почему>»."
-            ),
-        }
-        sys.stdout.write(json.dumps(out, ensure_ascii=True) + "\n")
-        return
-
     rel_prefix = ""
     if troot != git_root:
         try:
@@ -237,6 +215,39 @@ def main() -> None:
         for f in (run_git(git_root, "show", "--name-only", "--format=", "HEAD") or "").splitlines()
         if f.strip()
     ]
+    # Nested subproject scoping: ignore commits that didn't touch anything inside this subproject!
+    if rel_prefix and not any(f.startswith(rel_prefix) for f in changed_files):
+        print("{}")
+        return
+
+    sha_out = run_git(git_root, "rev-parse", "--short=7", "HEAD")
+    if not sha_out:
+        print("{}")
+        return
+    sha = sha_out.strip()
+
+    try:
+        wl_text = wl.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        print("{}")
+        return
+
+    prev_ts = (run_git(git_root, "log", "-1", "--skip=1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M") or "").strip()
+    if gmode != "local-only":
+        stale = find_stale_uncommitted(wl_text, prev_ts)
+        if stale:
+            out = {
+                "decision": "continue",
+                "reason": (
+                    f"sdd-power: коммит {sha} сделан, а записи WORKLOG после предыдущего коммита "
+                    f"помечены «не коммитилось» ({stale}). Если их работа вошла в этот коммит — "
+                    f"замени в поле «Коммит» на `{sha}` (единственная разрешённая правка старой записи). "
+                    "Если работа правда вне git — поясни: «не коммитилось: <почему>»."
+                ),
+            }
+            sys.stdout.write(json.dumps(out, ensure_ascii=True) + "\n")
+            return
+
     # Accounted if WORKLOG.md was updated in the commit, OR commit only touches docs/sdd-power/* (e.g. stage close)
     if wl_rel in changed_files:
         print("{}")
@@ -258,6 +269,46 @@ def main() -> None:
                     return
             except Exception:
                 pass
+
+    # In local-only mode, WORKLOG.md is outside git: accept fresh WORKLOG entry written for this commit
+    if gmode == "local-only":
+        prev_sha = (run_git(git_root, "rev-parse", "--short=7", "HEAD~1") or "").strip().lower()
+        prev_ct_raw = (run_git(git_root, "log", "-1", "--skip=1", "--format=%ct") or "").strip()
+        prev_ct = int(prev_ct_raw) if prev_ct_raw.isdigit() else 0
+        # 1) Entry logged right before commit carries `локальный трекинг (HEAD <prev_sha>)`
+        if prev_sha and re.search(
+            rf"(?:локальный трекинг|local tracking)\s*\(\s*HEAD\s+{re.escape(prev_sha)}",
+            wl_text,
+            re.I,
+        ):
+            print("{}")
+            return
+        # 2) Real dated entry (not setup) newer than previous commit
+        real_headers = [
+            h
+            for h in st._extract_worklog_headers(wl_text, limit=10)
+            if not re.search(r"трекинг развёрнут|tracking initialized", h, re.I)
+        ]
+        if real_headers:
+            newest_ts = real_headers[0][4:20].rstrip("]").strip()
+            try:
+                wl_mtime = wl.stat().st_mtime
+            except Exception:
+                wl_mtime = 0.0
+            if (not prev_ts or newest_ts > prev_ts) or (
+                newest_ts >= prev_ts and (prev_ct == 0 or wl_mtime > prev_ct)
+            ):
+                print("{}")
+                return
+        out = {
+            "decision": "continue",
+            "reason": (
+                f"sdd-power (local-only): коммит {sha} сделан, а свежей записи в {wl_rel} нет. "
+                f'Добавь запись через `sdd.py log --title "..." --done-text "..." --commit {sha}`.'
+            ),
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=True) + "\n")
+        return
 
     out = {
         "decision": "continue",

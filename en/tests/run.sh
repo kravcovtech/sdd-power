@@ -616,11 +616,11 @@ hasnt "T27 [skip-sdd] учтён" "$out" "служебное"
 has   "T27 неучтённый показывается и во второй раз" "$(bash "$SH" brief --root "$P")" "$s1 ручная правка"
 printf '\n## [2026-11-04 12:00] — 1.1 ре-синхронизация\n\n- **Коммит:** `%s`\n' "$s1" >> "$P/docs/sdd-power/WORKLOG.md"
 hasnt "T27 SHA в WORKLOG — коммит учтён" "$(bash "$SH" brief --root "$P")" "Коммиты без записи"
-yes_  "T27 закладка дошла до HEAD" '[ "$(cat "$P/docs/sdd-power/.seen-commit")" = "$(git -C "$P" rev-parse HEAD)" ]'
+yes_  "T27 закладка дошла до HEAD" '[ "$(cat "$P/.git/sdd-power/seen-commit")" = "$(git -C "$P" rev-parse HEAD)" ]'
 echo c > "$P/c.txt"; printf '\n## [2026-11-04 13:00] — 1.2 правка\n\n- **Коммит:** записывается с кодом\n' >> "$P/docs/sdd-power/WORKLOG.md"
 git -C "$P" add -A; git -C "$P" commit -qm "1.2 с журналом"
 hasnt "T27 коммит вместе с WORKLOG учтён" "$(bash "$SH" brief --root "$P")" "Коммиты без записи"
-echo deadbeef00 > "$P/docs/sdd-power/.seen-commit"
+echo deadbeef00 > "$P/.git/sdd-power/seen-commit"
 has   "T27 потерянная закладка названа" "$(bash "$SH" brief --root "$P")" "не найдена в истории"
 
 # ------------------------------------------------------------------ 9. сбой разбора — не «всё чисто»

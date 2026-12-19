@@ -56,11 +56,11 @@ class TestSddV5(unittest.TestCase):
         run_cmd(["git", "-C", str(p), "commit", "-qm", "init"])
         return p
 
-    def sdd(self, *args: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    def sdd(self, *args: str, env_extra: dict | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
         env = self.env.copy()
         if env_extra:
             env.update(env_extra)
-        return run_cmd([sys.executable, str(SDD_PY), *args], env=env)
+        return run_cmd([sys.executable, str(SDD_PY), *args], env=env, stdin=stdin)
 
     def test_01_setup_log_close_full_lifecycle(self) -> None:
         p = self.make_git_proj("p1")
@@ -135,16 +135,36 @@ class TestSddV5(unittest.TestCase):
         for i in range(8):
             (bak / f"PLAN.old{i}.md").write_text("old", encoding="utf-8")
 
-        # Unified close (allows deferred [-] task 1.2, creates summary, archives, tags stage/1, updates TIMELINE, prunes .bak)
-        rc = self.sdd("close", "1", "core", "--root", str(p))
+        # Phase 1: close creates summary template and exits with code 2 (must fill before archiving/tagging)
+        rc1 = self.sdd("close", "1", "core", "--root", str(p))
+        self.assertEqual(rc1.returncode, 2)
+        sum_file = p / "docs/sdd-power/stages/1-core.md"
+        self.assertTrue(sum_file.is_file())
+        self.assertNotIn("## Состав этапа", sum_file.read_text(encoding="utf-8"))
+
+        # Fill summary & run Phase 2 with --commit (archives, commits docs/sdd-power/, tags stage/1 on NEW HEAD)
+        sum_file.write_text(
+            "# Этап 1 — Ядро\n\n"
+            "**Статус:** завершён 2026-12-08 · **Тег:** `stage/1` · **Коммиты:** `abc1234..def5678`\n\n"
+            "## Что сделано\n\n- Ядро реализовано и покрыто тестами.\n\n"
+            "## Решения этапа и их вердикт\n\n"
+            "- Простой CLI — образец: `app.py` — вердикт: помогло — основание: pytest OK\n\n"
+            "## Отклонения от документации\n\n- нет\n\n"
+            "## Как проверить\n\n```\npytest\n```\n\nВсе тесты зелёные.\n\n"
+            "## Верификация\n\n"
+            "- **Полнота:** задача 1.1 закрыта, 1.2 отложена.\n"
+            "- **Корректность:** отвечает SPEC §1.\n"
+            "- **Когерентность:** решения WORKLOG в коде.\n",
+            encoding="utf-8",
+        )
+        rc = self.sdd("close", "1", "core", "--commit", "--root", str(p))
         self.assertEqual(rc.returncode, 0, rc.stderr)
         self.assertIn("Создан git-тег: `stage/1`", rc.stdout)
         self.assertIn("ВЕРДИКТ: трекинг без ошибок и предупреждений.", rc.stdout)
-        self.assertTrue((p / "docs/sdd-power/stages/1-core.md").is_file())
-        self.assertIn("## Состав этапа", (p / "docs/sdd-power/stages/1-core.md").read_text(encoding="utf-8"))
+        self.assertIn("## Состав этапа", sum_file.read_text(encoding="utf-8"))
         self.assertLessEqual(len(list(bak.glob("*"))), 5)
 
-        # Delete git tag stage/1 -> validate MUST catch missing tag!
+        # Delete git tag stage/1 -> validate MUST catch missing tag (summary is already committed in HEAD)!
         run_cmd(["git", "-C", str(p), "tag", "-d", "stage/1"])
         rv = self.sdd("validate", "--root", str(p))
         self.assertIn("git-тега `stage/1` нет", rv.stdout)
@@ -592,6 +612,586 @@ class TestSddV5(unittest.TestCase):
         cmp_msg = cmp_data["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("автоматически восстановлена после /compact", cmp_msg)
         self.assertIn("[LOCKED] **D-001**", cmp_msg)
+
+    def test_09_v52_cli_aliases_done_disambiguation_and_commit_guardrails(self) -> None:
+        p = self.make_git_proj("p9")
+        self.sdd("setup", "--root", str(p), "--name", "CliGuard")
+        (p / "docs/sdd-power/PLAN.md").write_text(
+            "# PLAN — CliGuard\n\nПоследнее обновление: 2026-12-01\n\n"
+            "## Этап 51. Массовые задачи\n**DoD этапа:** всё.\n\n"
+            "- [ ] **51.1 Первая**\n  - Основание: §1\n  - Проверка: ок\n"
+            "- [ ] **51.2 Вторая**\n  - Основание: §1\n  - Проверка: ок\n"
+            "- [ ] **51.3 Третья**\n  - Основание: §1\n  - Проверка: ок\n"
+            "- [ ] **51.4 Четвёртая**\n  - Основание: §1\n  - Проверка: ок\n"
+            "- [ ] **51.5 Пятая**\n  - Основание: §1\n  - Проверка: ок\n",
+            encoding="utf-8",
+        )
+        # Aliases: --summary, --checks, --closed, --task with range 51.1-51.5, --commit none
+        r1 = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "51.1-51.5 Пакетное закрытие",
+            "--summary", "Закрыли задачи диапазона.",
+            "--checks", "pytest 12/12",
+            "--closed", "51.1–51.5",
+            "--task", "51.1-51.5",
+            "--commit", "none",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        plan_txt = (p / "docs/sdd-power/PLAN.md").read_text(encoding="utf-8")
+        for n in range(1, 6):
+            self.assertIn(f"- [x] **51.{n} ", plan_txt)
+        wl_txt = (p / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8")
+        self.assertIn("Коммит:** не коммитилось", wl_txt)
+        self.assertNotIn("Коммит:** none", wl_txt)
+        self.assertIn("pytest 12/12", wl_txt)
+
+        # Prose accidentally passed to --done (with empty --done-text) -> disambiguated cleanly!
+        r2 = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "51.5 Дополнительная правка",
+            "--done", "Исправлена валидация формы и добавлен тест регрессии.",
+            "--checked", "unittest OK",
+            "--commit", "with-code",
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("текст из --done принят как --done-text", r2.stdout)
+        self.assertIn("Исправлена валидация формы", (p / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8"))
+
+        # Alias --what and invalid --commit foo -> exit 2!
+        r_bad = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "51.5 Плохой коммит",
+            "--what", "Тест",
+            "--commit", "foo",
+        )
+        self.assertEqual(r_bad.returncode, 2)
+        self.assertIn("невалидное значение --commit", r_bad.stderr)
+
+    def test_10_v52_json_stdin_and_powershell_dollar_safety(self) -> None:
+        p = self.make_git_proj("p10")
+        self.sdd("setup", "--root", str(p), "--name", "DollarSafe")
+        (p / "pay.py").write_text("MIN_DEPOSIT = 5\n", encoding="utf-8")
+
+        # 1. decide via --json-stdin with $5, $40+, \$0, quotes & Cyrillic
+        dec_json = json.dumps(
+            {
+                "topic": "Оплата СБП",
+                "decision": 'Мин. пополнение $5, VIP-тариф $40+, комиссия \\$0 ("нулевая")',
+                "lock": True,
+                "source": "owner",
+            },
+            ensure_ascii=False,
+        )
+        rd = self.sdd("decide", "--root", str(p), "--json-stdin", stdin=dec_json)
+        self.assertEqual(rd.returncode, 0, rd.stderr)
+        dec_txt = (p / "docs/sdd-power/DECISIONS.md").read_text(encoding="utf-8")
+        self.assertIn('Мин. пополнение $5, VIP-тариф $40+, комиссия \\$0 ("нулевая")', dec_txt)
+
+        # 2. log via --from-file
+        payload_file = self.tmp / "log_payload.json"
+        payload_file.write_text(
+            json.dumps(
+                {
+                    "title": "1.1 Биллинг $5",
+                    "done_text": "Добавлена проверка $5 и $40+ с сохранением \\$0.",
+                    "verified": "pytest billing OK",
+                    "commit": "with-code",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        rl = self.sdd("log", "--root", str(p), "--from-file", str(payload_file))
+        self.assertEqual(rl.returncode, 0, rl.stderr)
+        wl_txt = (p / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8")
+        self.assertIn("Добавлена проверка $5 и $40+ с сохранением \\$0.", wl_txt)
+
+        # 3. lesson via --json-stdin
+        ls_json = json.dumps(
+            {
+                "rule": "Передавай тексты с $5 и $40+ через --json-stdin в PowerShell, чтобы не съело переменную.",
+                "reason": "WORKLOG 2026-12-19: биллинг $5",
+                "section": "PowerShell",
+            },
+            ensure_ascii=False,
+        )
+        rls = self.sdd("lesson", "--root", str(p), "--json-stdin", stdin=ls_json)
+        self.assertEqual(rls.returncode, 0, rls.stderr)
+        ls_txt = (p / "docs/sdd-power/LESSONS.md").read_text(encoding="utf-8")
+        self.assertIn("## PowerShell", ls_txt)
+        self.assertIn("тексты с $5 и $40+", ls_txt)
+
+        # 4. pattern via --json-stdin (checks sample existence!)
+        pt_json = json.dumps(
+            {
+                "signal": "Сумма с $5 в PowerShell",
+                "solution": "Передавать через --json-stdin",
+                "sample": "pay.py:1",
+                "verified": "pytest billing OK",
+                "section": "CLI",
+            },
+            ensure_ascii=False,
+        )
+        rpt = self.sdd("pattern", "--root", str(p), "--json-stdin", stdin=pt_json)
+        self.assertEqual(rpt.returncode, 0, rpt.stderr)
+        pt_txt = (p / "docs/sdd-power/PATTERNS.md").read_text(encoding="utf-8")
+        self.assertIn("Сумма с $5 в PowerShell", pt_txt)
+        self.assertIn("`pay.py:1`", pt_txt)
+
+        # Missing sample MUST fail with exit 2
+        pt_bad = json.dumps(
+            {
+                "signal": "Несуществующий файл",
+                "solution": "Проверка",
+                "sample": "missing_file.py:1",
+                "verified": "pytest",
+            },
+            ensure_ascii=False,
+        )
+        rpt_bad = self.sdd("pattern", "--root", str(p), "--json-stdin", stdin=pt_bad)
+        self.assertEqual(rpt_bad.returncode, 2)
+
+    def test_11_v52_alphanumeric_stage_ids_and_nonzero_refusal(self) -> None:
+        p = self.make_git_proj("p11")
+        self.sdd("setup", "--root", str(p), "--name", "AlphaStage", "--git-mode", "local-only")
+        td = dt.date.today().isoformat()
+        (p / "docs/sdd-power/PLAN.md").write_text(
+            f"# PLAN — AlphaStage\n\nПоследнее обновление: {td}\n\n"
+            "## Этап 4B. Парсер ответов\n"
+            "**DoD этапа:** тесты парсера зелёные.\n\n"
+            "- [ ] **4B.1 Разобрать JSON**\n  - Основание: SPEC §4B\n  - Проверка: pytest\n"
+            "- [ ] **4B.2 Обработать ошибки**\n  - Основание: SPEC §4B\n  - Проверка: pytest\n",
+            encoding="utf-8",
+        )
+        (p / "docs/sdd-power/TIMELINE.md").write_text(
+            "| Этап | Статус | Начат | Завершён | Саммари | Комментарий |\n"
+            "|---|---|---|---|---|---|\n"
+            f"| 4B. Парсер ответов | в работе | {td} | — | — | |\n\n"
+            f"**Обновлено:** {td}\n**Текущее положение:** этап 4B\n",
+            encoding="utf-8",
+        )
+        rn = self.sdd("next", "--root", str(p))
+        self.assertIn("Этап 4B.", rn.stdout)
+        self.assertIn("4B.1 Разобрать JSON", rn.stdout)
+
+        rl = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "4B.1 и 4B.2 Парсер готов",
+            "--done-text", "Реализованы обе задачи этапа 4B.",
+            "--tasks", "4B.1,4B.2",
+        )
+        self.assertEqual(rl.returncode, 0, rl.stderr)
+        rv = self.sdd("validate", "--root", str(p))
+        self.assertIn("этап 4B: все задачи [x]", rv.stdout)
+        self.assertNotIn("без номера", rv.stdout)
+        self.assertNotIn("не связана ни с одним этапом", rv.stdout)
+
+        # Non-existent stage refusal -> exit 2!
+        r_missing = self.sdd("close", "9Z", "nope", "--root", str(p))
+        self.assertEqual(r_missing.returncode, 2)
+        self.assertFalse((p / "docs/sdd-power/stages/9Z-nope.md").exists())
+
+        # Unfilled template refusal -> exit 2!
+        r_ph = self.sdd("close", "4B", "parser", "--root", str(p))
+        self.assertEqual(r_ph.returncode, 2)
+        r_ph2 = self.sdd("close", "4B", "parser", "--root", str(p))
+        self.assertEqual(r_ph2.returncode, 2)
+        self.assertIn("заглушки", r_ph2.stderr)
+
+        # Fill summary & close 4B cleanly
+        (p / "docs/sdd-power/stages/4B-parser.md").write_text(
+            f"# Этап 4B — Парсер ответов\n\n**Статус:** завершён {td}\n\n"
+            "## Что сделано\n\n- Парсер и обработка ошибок готовы.\n",
+            encoding="utf-8",
+        )
+        rc = self.sdd("close", "4B", "parser", "--root", str(p))
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertIn("Этап 4B. Парсер ответов — закрыт", (p / "docs/sdd-power/PLAN.md").read_text(encoding="utf-8"))
+        self.assertIn("| 4B. Парсер ответов | завершён |", (p / "docs/sdd-power/TIMELINE.md").read_text(encoding="utf-8"))
+
+    def test_12_v52_close_tag_lifecycle_and_commit_flag(self) -> None:
+        p = self.make_git_proj("p12")
+        self.sdd("setup", "--root", str(p), "--name", "TagFlow", "--docs", "SPEC.md")
+        td = dt.date.today().isoformat()
+        (p / "docs/sdd-power/PLAN.md").write_text(
+            f"# PLAN — TagFlow\n\nИсточник требований: `SPEC.md` — снимок от {td}\n"
+            f"Последнее обновление: {td}\n\n"
+            "## Этап 1. База\n**DoD этапа:** ok.\n\n"
+            "- [x] **1.1 Сделано**\n  - Основание: SPEC\n  - Проверка: ok\n\n"
+            "## Этап 2. Вторая часть\n**DoD этапа:** ok.\n\n"
+            "- [x] **2.1 Сделано**\n  - Основание: SPEC\n  - Проверка: ok\n",
+            encoding="utf-8",
+        )
+        (p / "docs/sdd-power/TIMELINE.md").write_text(
+            "| Этап | Статус | Начат | Завершён | Саммари | Комментарий |\n"
+            "|---|---|---|---|---|---|\n"
+            f"| 1. База | в работе | {td} | — | — | |\n"
+            f"| 2. Вторая часть | в работе | {td} | — | — | |\n\n"
+            f"**Обновлено:** {td}\n**Текущее положение:** 1 и 2 готовы\n",
+            encoding="utf-8",
+        )
+        self.sdd("log", "--root", str(p), "--title", "1.1 и 2.1 Готово", "--done-text", "Обе задачи готовы.")
+        run_cmd(["git", "-C", str(p), "add", "-A"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "work done"])
+        old_head = run_cmd(["git", "-C", str(p), "rev-parse", "HEAD"]).stdout.strip()
+
+        # Stage 1: two-step close WITHOUT --commit
+        self.assertEqual(self.sdd("close", "1", "base", "--root", str(p)).returncode, 2)
+        (p / "docs/sdd-power/stages/1-base.md").write_text(
+            f"# Этап 1 — База\n\n**Статус:** завершён {td}\n\n## Что сделано\n\n- База готова.\n",
+            encoding="utf-8",
+        )
+        rc1 = self.sdd("close", "1", "base", "--root", str(p))
+        self.assertEqual(rc1.returncode, 0, rc1.stderr)
+        # MUST NOT tag old HEAD!
+        self.assertEqual(run_cmd(["git", "-C", str(p), "tag", "-l", "stage/1"]).stdout.strip(), "")
+        # validate MUST NOT warn while locally closed (only hint!)
+        rv_local = self.sdd("validate", "--root", str(p))
+        self.assertNotIn("git-тега `stage/1` нет", rv_local.stdout)
+        self.assertIn("закрыт локально", rv_local.stdout)
+        # sdd.py tag 1 BEFORE commit MUST fail with exit 1
+        rt_fail = self.sdd("tag", "1", "--root", str(p))
+        self.assertEqual(rt_fail.returncode, 1)
+        # Commit closing files -> sdd.py tag 1 succeeds and points to NEW commit WITH stages/1-base.md!
+        run_cmd(["git", "-C", str(p), "add", "docs/sdd-power"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "chore(sdd): close stage 1"])
+        rt_ok = self.sdd("tag", "1", "--root", str(p))
+        self.assertEqual(rt_ok.returncode, 0, rt_ok.stderr)
+        tag1_sha = run_cmd(["git", "-C", str(p), "rev-parse", "stage/1"]).stdout.strip()
+        self.assertNotEqual(tag1_sha, old_head)
+        self.assertIn("1-base.md", run_cmd(["git", "-C", str(p), "ls-tree", "-r", "--name-only", "stage/1"]).stdout)
+
+        # Stage 2: close --commit refuses if extraneous code file is staged
+        (p / "docs/sdd-power/stages/2-part2.md").write_text(
+            f"# Этап 2 — Вторая часть\n\n**Статус:** завершён {td}\n\n## Что сделано\n\n- Часть 2 готова.\n",
+            encoding="utf-8",
+        )
+        (p / "wip_code.py").write_text("wip = True\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "wip_code.py"])
+        rc2_refuse = self.sdd("close", "2", "part2", "--commit", "--root", str(p))
+        self.assertEqual(rc2_refuse.returncode, 2)
+        self.assertIn("посторонние файлы", rc2_refuse.stderr)
+        # Unstage wip_code.py -> close --commit succeeds, commits ONLY docs/sdd-power/, tags new HEAD!
+        run_cmd(["git", "-C", str(p), "reset", "HEAD", "wip_code.py"])
+        rc2_ok = self.sdd("close", "2", "part2", "--commit", "--root", str(p))
+        self.assertEqual(rc2_ok.returncode, 0, rc2_ok.stderr)
+        tag2_files = run_cmd(["git", "-C", str(p), "show", "--name-only", "--format=", "stage/2"]).stdout
+        self.assertIn("docs/sdd-power/stages/2-part2.md", tag2_files)
+        self.assertNotIn("wip_code.py", tag2_files)
+
+    def test_13_v52_readonly_brief_and_worktree_per_branch_seen(self) -> None:
+        p = self.make_git_proj("p13")
+        self.sdd("setup", "--root", str(p), "--name", "ROBrief", "--docs", "SPEC.md")
+        run_cmd(["git", "-C", str(p), "add", "-A"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "add tracking"])
+        # Remove any legacy .seen-commit if present
+        leg = p / "docs/sdd-power/.seen-commit"
+        if leg.exists():
+            leg.unlink()
+        self.assertEqual(run_cmd(["git", "-C", str(p), "status", "--short"]).stdout.strip(), "")
+
+        # brief --hook in clean repo MUST leave git status COMPLETELY empty!
+        rb = self.sdd("brief", "--hook", "--root", str(p))
+        self.assertEqual(rb.returncode, 0, rb.stderr)
+        self.assertEqual(run_cmd(["git", "-C", str(p), "status", "--short"]).stdout.strip(), "")
+        self.assertFalse((p / "docs/sdd-power/.seen-commit").exists())
+        seen_files = list((p / ".git/sdd-power").glob("seen-*.txt"))
+        self.assertTrue(seen_files, "bookmark must be stored inside .git/sdd-power/")
+
+        # Create real git worktree on branch feat-wt -> bookmark lives in .git/worktrees/<name>/sdd-power/
+        wt = self.tmp / "p13_wt"
+        r_wt = run_cmd(["git", "-C", str(p), "worktree", "add", "-b", "feat-wt", str(wt)])
+        self.assertEqual(r_wt.returncode, 0, r_wt.stderr)
+        rb_wt = self.sdd("brief", "--hook", "--root", str(wt))
+        self.assertEqual(rb_wt.returncode, 0, rb_wt.stderr)
+        self.assertEqual(run_cmd(["git", "-C", str(wt), "status", "--short"]).stdout.strip(), "")
+        wt_seen = list((p / ".git/worktrees/p13_wt/sdd-power").glob("seen-*.txt"))
+        self.assertTrue(wt_seen, "worktree bookmark must be isolated inside .git/worktrees/<name>/sdd-power/")
+
+        # Switching branches in main repo preserves original branch bookmark; amend/reset caught via merge-base
+        orig_branch = run_cmd(["git", "-C", str(p), "branch", "--show-current"]).stdout.strip()
+        run_cmd(["git", "-C", str(p), "checkout", "-qb", "side-branch"])
+        (p / "side.py").write_text("s = 1\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "side.py"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "side commit"])
+        self.sdd("brief", "--hook", "--root", str(p))
+        # Amend commit on side-branch -> previous seen is no longer ancestor of HEAD -> detected!
+        (p / "side.py").write_text("s = 2\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "side.py"])
+        run_cmd(["git", "-C", str(p), "commit", "--amend", "-qm", "side commit amended"])
+        rb_amend = self.sdd("brief", "--hook", "--root", str(p))
+        self.assertIn("не является предком HEAD", rb_amend.stdout)
+
+        # Back to original branch -> original branch bookmark still exists intact
+        run_cmd(["git", "-C", str(p), "checkout", "-q", orig_branch])
+        rb_back = self.sdd("brief", "--hook", "--root", str(p))
+        self.assertNotIn("не является предком HEAD", rb_back.stdout)
+        # Clean up worktree before tearDown
+        run_cmd(["git", "-C", str(p), "worktree", "remove", "--force", str(wt)])
+
+    def test_14_v52_git_modes_matrix(self) -> None:
+        # 1) local-only via .git/info/exclude
+        p_loc = self.make_git_proj("p14_local")
+        r_s = self.sdd("setup", "--root", str(p_loc), "--name", "LocalOnly", "--git-mode", "local-only")
+        self.assertEqual(r_s.returncode, 0, r_s.stderr)
+        self.assertIn("docs/sdd-power/", (p_loc / ".git/info/exclude").read_text(encoding="utf-8"))
+        # docs/sdd-power/ MUST NOT show up in git status!
+        st_out = run_cmd(["git", "-C", str(p_loc), "status", "--short"]).stdout
+        self.assertNotIn("docs/sdd-power", st_out)
+
+        # Commit code WITHOUT logging -> commit_guard MUST block in local-only!
+        (p_loc / "a.py").write_text("a = 1\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p_loc), "add", "a.py"])
+        run_cmd(["git", "-C", str(p_loc), "commit", "-qm", "feat: a without log"])
+        cg_block = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            stdin=json.dumps({"cwd": str(p_loc), "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertIn('"decision": "continue"', cg_block.stdout)
+
+        # Log BEFORE commit (records локальный трекинг (HEAD <prev_sha>)) -> commit_guard MUST allow!
+        rl = self.sdd("log", "--root", str(p_loc), "--title", "1.1 Local work", "--done-text", "Added b.py")
+        self.assertEqual(rl.returncode, 0, rl.stderr)
+        self.assertIn("локальный трекинг (HEAD", (p_loc / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8"))
+        (p_loc / "b.py").write_text("b = 2\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p_loc), "add", "b.py"])
+        run_cmd(["git", "-C", str(p_loc), "commit", "-qm", "feat: b with local log"])
+        cg_ok = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            stdin=json.dumps({"cwd": str(p_loc), "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertEqual(cg_ok.stdout.strip(), "{}")
+
+        # 2) Auto-detect local-only from existing .gitignore (aipedant pattern)
+        p_gi = self.make_git_proj("p14_gi")
+        (p_gi / ".gitignore").write_text("docs/sdd-power/\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p_gi), "add", ".gitignore"])
+        run_cmd(["git", "-C", str(p_gi), "commit", "-qm", "ignore sdd"])
+        self.sdd("setup", "--root", str(p_gi), "--name", "GiAuto")
+        td = dt.date.today().isoformat()
+        (p_gi / "docs/sdd-power/PLAN.md").write_text(
+            f"# PLAN — GiAuto\n\nПоследнее обновление: {td}\n\n"
+            "## Этап 1. Авто\n**DoD этапа:** ok.\n\n- [x] **1.1 Задача**\n  - Основание: §1\n  - Проверка: ok\n",
+            encoding="utf-8",
+        )
+        (p_gi / "docs/sdd-power/TIMELINE.md").write_text(
+            "| Этап | Статус | Начат | Завершён | Саммари | Комментарий |\n"
+            "|---|---|---|---|---|---|\n"
+            f"| 1. Авто | в работе | {td} | — | — | |\n\n**Обновлено:** {td}\n",
+            encoding="utf-8",
+        )
+        self.sdd("log", "--root", str(p_gi), "--title", "1.1 Сделано", "--done-text", "Готово.")
+        (p_gi / "docs/sdd-power/stages/1-auto.md").write_text(
+            f"# Этап 1 — Авто\n\n**Статус:** завершён {td}\n\n## Что сделано\n\n- Готово.\n",
+            encoding="utf-8",
+        )
+        rc_gi = self.sdd("close", "1", "auto", "--root", str(p_gi))
+        self.assertEqual(rc_gi.returncode, 0, rc_gi.stderr)
+        self.assertIn("git_mode=local-only", rc_gi.stdout)
+        self.assertEqual(run_cmd(["git", "-C", str(p_gi), "tag", "-l", "stage/1"]).stdout.strip(), "")
+        self.assertNotIn("git-тега `stage/1` нет", self.sdd("validate", "--root", str(p_gi)).stdout)
+
+        # 3) team-github: no stage/* tags required + merge-conflict warning on diverged branch
+        p_tg = self.make_git_proj("p14_tg")
+        self.sdd("setup", "--root", str(p_tg), "--name", "TeamGH", "--git-mode", "team-github")
+        (p_tg / "docs/sdd-power/PLAN.md").write_text(
+            f"# PLAN — TeamGH\n\nПоследнее обновление: {td}\n\n"
+            "## Этап 1. PR\n**DoD этапа:** ok.\n\n- [x] **1.1 Фича**\n  - Основание: §1\n  - Проверка: ok\n",
+            encoding="utf-8",
+        )
+        (p_tg / "docs/sdd-power/TIMELINE.md").write_text(
+            "| Этап | Статус | Начат | Завершён | Саммари | Комментарий |\n"
+            "|---|---|---|---|---|---|\n"
+            f"| 1. PR | в работе | {td} | — | — | |\n\n**Обновлено:** {td}\n",
+            encoding="utf-8",
+        )
+        self.sdd("log", "--root", str(p_tg), "--title", "1.1 База", "--done-text", "База в main.")
+        run_cmd(["git", "-C", str(p_tg), "add", "-A"])
+        run_cmd(["git", "-C", str(p_tg), "commit", "-qm", "base tracking"])
+        main_br = run_cmd(["git", "-C", str(p_tg), "branch", "--show-current"]).stdout.strip()
+        run_cmd(["git", "-C", str(p_tg), "checkout", "-qb", "feat/pr1"])
+        self.sdd("log", "--root", str(p_tg), "--title", "1.1 В ветке", "--done-text", "Правка в ветке.", "--position", "ветка")
+        run_cmd(["git", "-C", str(p_tg), "add", "-A"])
+        run_cmd(["git", "-C", str(p_tg), "commit", "-qm", "branch work"])
+        # Advance main too on WORKLOG.md to create real conflict risk
+        run_cmd(["git", "-C", str(p_tg), "checkout", "-q", main_br])
+        self.sdd("log", "--root", str(p_tg), "--title", "1.1 В main", "--done-text", "Правка в main.")
+        run_cmd(["git", "-C", str(p_tg), "add", "-A"])
+        run_cmd(["git", "-C", str(p_tg), "commit", "-qm", "main work"])
+        run_cmd(["git", "-C", str(p_tg), "checkout", "-q", "feat/pr1"])
+        rb_tg = self.sdd("brief", "--hook", "--root", str(p_tg))
+        self.assertIn("merge-конфликт", rb_tg.stdout)
+        self.assertIn("WORKLOG.md", rb_tg.stdout)
+
+        # 4) none (no .git) & unborn git (git init, 0 commits)
+        p_nogit = self.tmp / "p14_nogit"
+        p_nogit.mkdir()
+        self.sdd("setup", "--root", str(p_nogit), "--name", "NoGit")
+        rl_ng = self.sdd("log", "--root", str(p_nogit), "--title", "1.1 Без git", "--done-text", "Работа на диске.")
+        self.assertEqual(rl_ng.returncode, 0, rl_ng.stderr)
+        self.assertIn("не коммитилось: проект без git", (p_nogit / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8"))
+        cg_ng = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            stdin=json.dumps({"cwd": str(p_nogit), "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertEqual(cg_ng.returncode, 0)
+        self.assertEqual(cg_ng.stdout.strip(), "{}")
+
+        p_unborn = self.tmp / "p14_unborn"
+        p_unborn.mkdir()
+        run_cmd(["git", "-C", str(p_unborn), "init", "-q"])
+        self.sdd("setup", "--root", str(p_unborn), "--name", "Unborn")
+        cg_ub = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            stdin=json.dumps({"cwd": str(p_unborn), "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertEqual(cg_ub.returncode, 0)
+        self.assertEqual(cg_ub.stdout.strip(), "{}")
+        pi_ub = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            stdin=json.dumps({"cwd": str(p_unborn), "invocationNum": 0, "conversationId": "ub-1"}),
+        )
+        self.assertEqual(pi_ub.returncode, 0)
+        self.assertEqual(pi_ub.stdout.strip(), "{}")
+
+    def test_15_v52_nested_subproject_scoping(self) -> None:
+        p = self.make_git_proj("p15_mono")
+        seo = p / "seo"
+        seo.mkdir()
+        (seo / "seo_plan.md").write_text("# SEO\n", encoding="utf-8")
+        self.sdd("setup", "--root", str(seo), "--name", "NestedSEO", "--docs", "seo_plan.md")
+        run_cmd(["git", "-C", str(p), "add", "-A"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "init nested seo"])
+
+        # Initialize bookmark & PreInvocation baseline for nested subproject
+        self.sdd("brief", "--hook", "--root", str(seo))
+        art = self.tmp / "art_nested"
+        base_pl = {"conversationId": "nested-1", "cwd": str(seo), "artifactDirectoryPath": str(art)}
+        plug = self.tmp / "plug_nested"
+        (plug / "skills/sdd-power/scripts").mkdir(parents=True)
+        shutil.copy2(SDD_PY, plug / "skills/sdd-power/scripts/sdd.py")
+        shutil.copytree(REPO / "assets", plug / "skills/sdd-power/assets")
+        env = self.env.copy()
+        env["PLUGIN_ROOT"] = str(plug)
+        run_cmd([sys.executable, str(SESSION_HOOK)], env=env, stdin=json.dumps(base_pl))
+
+        # Commit in PARENT app (outside seo/) -> MUST NOT trigger commit_guard, commits_report, or pre_invocation!
+        (p / "app_root.py").write_text("root = 1\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "app_root.py"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "feat(root): unrelated parent change"])
+
+        cg_parent = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            stdin=json.dumps({**base_pl, "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertEqual(cg_parent.stdout.strip(), "{}")
+
+        rb_parent = self.sdd("brief", "--hook", "--root", str(seo))
+        self.assertNotIn("Коммиты без записи WORKLOG", rb_parent.stdout)
+
+        pi_parent = run_cmd(
+            [sys.executable, str(PRE_INV_HOOK)],
+            env=env,
+            stdin=json.dumps({**base_pl, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "next"}),
+        )
+        self.assertEqual(pi_parent.stdout.strip(), "{}")
+
+        # Commit INSIDE seo/ without WORKLOG -> MUST trigger commit_guard and commits_report!
+        (seo / "audit.py").write_text("audit = 1\n", encoding="utf-8")
+        run_cmd(["git", "-C", str(p), "add", "seo/audit.py"])
+        run_cmd(["git", "-C", str(p), "commit", "-qm", "feat(seo): add audit"])
+        cg_seo = run_cmd(
+            [sys.executable, str(COMMIT_HOOK)],
+            stdin=json.dumps({**base_pl, "terminationReason": "NO_TOOL_CALL"}),
+        )
+        self.assertIn('"decision": "continue"', cg_seo.stdout)
+        rb_seo = self.sdd("brief", "--hook", "--root", str(seo))
+        self.assertIn("feat(seo): add audit", rb_seo.stdout)
+
+    def test_16_v52_ops_entries_strict_since_and_doctor_fix(self) -> None:
+        p = self.make_git_proj("p16_doc")
+        # Create >= 5 commits so --adopt / live-code detection triggers
+        for i in range(5):
+            (p / f"mod_{i}.py").write_text(f"x = {i}\n", encoding="utf-8")
+            run_cmd(["git", "-C", str(p), "add", f"mod_{i}.py"])
+            run_cmd(["git", "-C", str(p), "commit", "-qm", f"commit {i}"])
+        rs = self.sdd("setup", "--root", str(p), "--name", "DocFix", "--adopt")
+        self.assertEqual(rs.returncode, 0, rs.stderr)
+        self.assertIn("Этап 0. Исходное состояние", rs.stdout)
+
+        # Write PLAN/TIMELINE/WORKLOG with:
+        # - old >22-line entry BEFORE strict_since (must NOT warn!)
+        # - date inversion in WORKLOG
+        # - stale PLAN & TIMELINE dates
+        # - legacy .seen-commit & missing DECISIONS.md
+        (p / "docs/sdd-power/config.yml").write_text(
+            "project: DocFix\nstrict_since: 2026-12-01\nsnapshot_date: 2026-12-10\n",
+            encoding="utf-8",
+        )
+        (p / "docs/sdd-power/PLAN.md").write_text(
+            "# PLAN — DocFix\n\nИсточник требований: `SPEC.md` — снимок от 2026-12-01\n"
+            "Последнее обновление: 2026-12-01\n\n"
+            "## Этап 1. Работа\n**DoD этапа:** ok.\n\n"
+            "- [ ] **1.1 Задача**\n  - Основание: SPEC\n  - Проверка: ok\n",
+            encoding="utf-8",
+        )
+        (p / "docs/sdd-power/TIMELINE.md").write_text(
+            "| Этап | Статус | Начат | Завершён | Саммари | Комментарий |\n"
+            "|---|---|---|---|---|---|\n"
+            "| 1. Работа | в работе | 2026-12-01 | — | — | |\n\n"
+            "**Обновлено:** 2026-12-01\n**Текущее положение:** 1.1\n",
+            encoding="utf-8",
+        )
+        long_old = "\n".join(f"- строка {i}" for i in range(28))
+        (p / "docs/sdd-power/WORKLOG.md").write_text(
+            "# WORKLOG — DocFix\n\n---\n\n"
+            "## [2026-12-05 10:00] — 1.1 Ранняя запись\n- **Что сделано:** часть 1\n- **Коммит:** записывается с кодом\n\n"
+            "## [2026-12-08 15:00] — 1.1 Более новая стоит ниже\n- **Что сделано:** часть 2\n- **Коммит:** записывается с кодом\n\n"
+            f"## [2026-08-15 10:00] — Старая длинная запись\n{long_old}\n",
+            encoding="utf-8",
+        )
+        (p / "docs/sdd-power/DECISIONS.md").unlink()
+        (p / "docs/sdd-power/.seen-commit").write_text(
+            run_cmd(["git", "-C", str(p), "rev-parse", "HEAD"]).stdout.strip() + "\n",
+            encoding="utf-8",
+        )
+
+        # Log an --ops entry -> MUST NOT trigger "вне плана" warning!
+        ro = self.sdd(
+            "log",
+            "--root", str(p),
+            "--title", "Разовый аудит сервера",
+            "--done-text", "Проверили логи nginx.",
+            "--ops",
+            "--date", "2026-12-10 12:00",
+        )
+        self.assertEqual(ro.returncode, 0, ro.stderr)
+        self.assertIn("[ops] Разовый аудит сервера", (p / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8"))
+
+        # Check validate before doctor: old >22-line entry MUST NOT warn, --ops MUST NOT warn!
+        rv_pre = self.sdd("validate", "--root", str(p))
+        self.assertNotIn("Старая длинная запись", rv_pre.stdout)
+        self.assertNotIn("не связана ни с одним этапом", rv_pre.stdout)
+        self.assertIn("более новая запись стоит ниже", rv_pre.stdout)
+
+        # brief --hook MUST NOT spam "Нет DECISIONS.md"
+        rb_no_dec = self.sdd("brief", "--hook", "--root", str(p))
+        self.assertNotIn("Нет DECISIONS.md", rb_no_dec.stdout)
+
+        # Run doctor --fix -> fixes inversions, stale dates, snapshot mismatch, creates DECISIONS.md, moves .seen-commit!
+        rdoc = self.sdd("doctor", "--fix", "--root", str(p))
+        self.assertEqual(rdoc.returncode, 0, rdoc.stderr)
+        self.assertTrue((p / "docs/sdd-power/DECISIONS.md").is_file())
+        self.assertFalse((p / "docs/sdd-power/.seen-commit").exists())
+        wl_fixed = (p / "docs/sdd-power/WORKLOG.md").read_text(encoding="utf-8")
+        self.assertLess(wl_fixed.index("2026-12-10 12:00"), wl_fixed.index("2026-12-08 15:00"))
+        self.assertLess(wl_fixed.index("2026-12-08 15:00"), wl_fixed.index("2026-12-05 10:00"))
+        rv_post = self.sdd("validate", "--root", str(p))
+        self.assertIn("ВЕРДИКТ: трекинг без ошибок и предупреждений.", rv_post.stdout)
 
 
 if __name__ == "__main__":

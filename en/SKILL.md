@@ -3,7 +3,7 @@ name: sdd-power
 description: "Discipline for long-running development against existing documentation, with persistent tracking (PLAN, WORKLOG, TIMELINE, LESSONS, PATTERNS, stages/ under docs/sdd-power/), a validator, a session-start state digest, a base of mistakes and verified solutions, and critical verification of the documentation itself. Use ALWAYS when the user says \"initialize the project\", \"set up sdd-power\", \"/sdd-power init\", \"start development from the docs/from the spec\", \"continue development\", \"where did we stop\", \"what is done and what is left\", \"check against the plan\", \"update the plan and the log\", \"check the tracking\", \"close the stage\", \"record a lesson/decision\"; mentions PLAN.md, WORKLOG.md, TIMELINE.md, LESSONS.md, PATTERNS.md, stages/ or docs/sdd-power; complains that the documentation is stale or diverges from the code; starts multi-session development. Trigger without explicit words too, if the project has docs/sdd-power, an sdd-power anchor in CLAUDE.md, or an \"sdd-power: digest\" summary in context. Do NOT use for one-off small fixes within a single session, or for writing a spec from scratch."
 ---
 
-# SDD Power
+# SDD Power v5.2
 
 A skill for long-running development against existing documentation. It treats three problems:
 
@@ -21,32 +21,39 @@ A skill for long-running development against existing documentation. It treats t
 
 ## Step 1: initialization and the digest (always first)
 
-The script is `scripts/sdd.sh` in this skill's directory (its path is given when the skill is loaded). Not sure of the path:
-```bash
-SDD=$(dirname "$(find ~/.claude "$APPDATA/Claude" "$HOME/AppData/Roaming/Claude" /mnt/skills -maxdepth 8 -path '*sdd-power/scripts/sdd.sh' 2>/dev/null | head -1)")
-```
+The primary engine is **`scripts/sdd.py`** (Python 3 stdlib, fast, zero dependencies; POSIX fallback: `scripts/sdd.sh`).
 
-**Project initialization** — one command, equally for a new project, for existing code without tracking, and for a project with an older version of the tracking. Idempotent: it doesn't overwrite existing files and doesn't touch unrelated files with similar names:
+**Project initialization** — one command, equally for a new project, for existing code without tracking (`--adopt`), and for a project with an older version of the tracking. Idempotent: it doesn't overwrite existing files and doesn't touch unrelated files with similar names:
 ```bash
-bash "$SDD/sdd.sh" setup --name "<project>" [--docs "docs/spec.md docs/api.md"] [--stack django] [--mode tickets] [--hooks] [--lang en]
+python -X utf8 "$SDD/sdd.py" setup --name "<project>" [--docs "docs/spec.md docs/api.md"] [--stack django] [--mode tickets] [--git-mode tracked|local-only|team-github|none] [--adopt] [--hooks] [--lang en]
 ```
-It deploys `docs/sdd-power/`, places an anchor in CLAUDE.md (and AGENTS.md), detects the stack, records a documentation snapshot (or offers candidates), installs the hooks with `--hooks` (updating ones already installed to the skill's version) and prints the digest at the end. On "/sdd-power init" or "initialize the project" — run `setup`.
+It deploys `docs/sdd-power/`, places an anchor in CLAUDE.md and AGENTS.md, detects the stack and `git_mode`, records a documentation snapshot (or offers candidates), installs the hooks with `--hooks`, and prints a strictly read-only digest at the end (the commit bookmark lives in `<git-dir>/sdd-power/`, never dirtying the working tree). On "/sdd-power init" or "initialize the project" — run `setup`.
+
+**Four Git modes (`git_mode` in `config.yml`, auto-detected):**
+- `tracked` (default solo git) — `docs/sdd-power/` committed with code, `stage/<ID>` tags after closing commit.
+- `local-only` (forks / clean PRs) — tracking excluded via `.git/info/exclude` (0 traces in `.gitignore` or PRs; also auto-detected when `docs/sdd-power/` is gitignored), no `stage/*` tags, `commit_guard` accepts fresh `WORKLOG` entries.
+- `team-github` (branch/PR workflow) — tracked in Git, no `stage/*` tags, per-branch bookmarks, merge-conflict warnings for `WORKLOG`/`DECISIONS`/`TIMELINE`.
+- `none` (no Git or explicit `git_mode: none`) — tags, bookmark, and SHA checks disabled.
 
 `--lang en` makes `setup` lay down the English templates and write English markers into the files (`— closed`, `## Stage composition`, `snapshot of`). Called from this skill's directory it is the default; pass it explicitly if you installed the skill under a different name.
 
 | Command | When |
 |---|---|
-| `brief` | at the start of every session and after `/compact`: engine path, tracking checks, active & `locked` `DECISIONS.md`, documentation drift, commits that bypassed tracking, current stage & next task, open plan items, last 5 `WORKLOG` entries with decisions, newest `LESSONS`, `PATTERNS`, `_common` + stack libraries |
-| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001]` | chronological decision & invariant ledger in `DECISIONS.md` (assigns `D-NNN` + timestamp, marks replaced rows `superseded by D-NNN`); view with `decisions [--all]` |
-| `validate` | the full list of findings (including `DECISIONS.md`, `stage/<ID>` git tags, mega-rule & TIMELINE length checks, duplicate `.agents/` overrides); after manual edits and before closing a stage |
-| `next` | the current stage, its DoD, the next task (skips deferred `[-]` tasks/stages, flags stale stage focus) |
-| `log --title "..." --done-text "..." [--decisions "..."] [--done 1.1] [--position "..."] [--commit with-code\|<sha>]` | atomic chronological UTF-8 LF insert into `WORKLOG.md` (rejects unknown flags & empty stubs) + updates `PLAN.md` dates/`[x]` (and `TIMELINE.md` when `--position` is given) |
-| `close <ID> <slug>` | unified stage-close pipeline: `stage` → `archive-tasks` → `git tag stage/<ID>` → `TIMELINE` → prune `.bak/` → `validate` (`scripts/sdd.py`) |
-| `compact [--keep 50] [--days 60]` | rotates old `WORKLOG.md` entries to `archive/WORKLOG-YYYY.md` and resolved `PLAN.md` table rows to `archive/PLAN-closed.md` (`scripts/sdd.py`) |
+| `brief` | at the start of every session and after `/compact` (strictly read-only in working tree): engine path, tracking checks, active & `locked` `DECISIONS.md`, documentation drift, commits that bypassed tracking, current stage & next task, open plan items, last 5 `WORKLOG` entries with decisions, newest `LESSONS`, `PATTERNS`, `_common` + stack libraries |
+| `decide --topic "..." --decision "..." [--lock] [--supersedes D-001] [--json-stdin]` | chronological decision & invariant ledger in `DECISIONS.md` (assigns `D-NNN` + timestamp, marks replaced rows `superseded by D-NNN`); view with `decisions [--all]` |
+| `validate` | the full list of findings (including `DECISIONS.md`, `stage/<ID>` git tags only for committed closes in `tracked` mode, mega-rule & TIMELINE length checks, duplicate `.agents/` overrides); after manual edits and before closing a stage |
+| `next` | the current stage (supports alphanumeric IDs like `4B`, `3A.1`), its DoD, the next task (skips deferred `[-]` tasks/stages, flags stale stage focus) |
+| `log --title "..." --done-text "..." [--decisions "..."] [--tasks "1.1,51.1-51.5"] [--ops] [--position "..."] [--commit with-code\|<sha>\|none] [--json-stdin]` | atomic chronological UTF-8 LF insert into `WORKLOG.md` (aliases `--did`/`--summary`/`--what`/`--checks`/`--checked`/`--closed`/`--task`, expands ranges `51.1-51.5`, `--ops` for operational/audit entries without false "outside plan" warnings) + updates `PLAN.md` dates/`[x]` (and `TIMELINE.md` when `--position` is given) |
+| `lesson --rule "..." --reason "..." [--section "General"] [--json-stdin]` · `pattern --signal "..." --solution "..." --sample "..." --verified "..." [--json-stdin]` | atomic write helpers for `LESSONS.md` (checks ≤ 650 chars, balanced backticks, 20/20 KB budget) and `PATTERNS.md` (verifies sample exists and 25/10 KB budget) |
+| `close <ID> <slug> [--commit] [--force] [--no-tag]` · `tag <ID> [--force]` | two-phase honest stage-close pipeline: (1) creates template and exits with code 2 if `stages/<ID>-<slug>.md` is missing or still has `<...>` placeholders; (2) archives tasks, updates `TIMELINE`, prunes `.bak/`, runs `validate`, and never tags old `HEAD` — use `--commit` to commit `docs/sdd-power/` and tag the new `HEAD`, or commit manually then run `sdd.py tag <ID>` |
+| `doctor [--fix]` | diagnoses and safely fixes (`--fix` with `.bak/` backups): `WORKLOG.md` date inversions, stale `PLAN`/`TIMELINE` header dates, snapshot date drift, missing `DECISIONS.md`, legacy `.seen-commit` migration, excess `.bak/` |
+| `compact [--keep 50] [--days 60]` | rotates old `WORKLOG.md` entries to `archive/WORKLOG-YYYY.md` and resolved `PLAN.md` table rows to `archive/PLAN-closed.md` |
 | `snapshot --docs "…"` | record a documentation snapshot (after a re-sync — record it again) |
-| `promote --kind lesson\|pattern --text "…" [--stack _common\|<stack>]` · `library` | shared cross-project library (`_common` + per-stack) |
+| `promote --kind lesson\|pattern --text "…" [--stack _common\|<stack>] [--json-stdin]` · `library` | shared cross-project library (`_common` + per-stack) |
 
-Options: `--root DIR` (the git root by default), `--code remote` (code lives only on a server), `--docs` may repeat (a file with spaces, or outside the project, goes in its own option), `--gitignore` (keep the tracking out of git — then everything the team needs must reach the code, the docs or CLAUDE.md), `--strict` (exit code 1 on errors — for CI).
+**Shell `$`-safe input (`--json-stdin` / `--from-file`):** when text contains `$5`, `$var`, quotes, or special characters (especially in Windows PowerShell), pipe a JSON object via `--json-stdin` or pass `--from-file payload.json` to `log`, `decide`, `lesson`, `pattern`, or `promote`.
+
+Options: `--root DIR` (the git root by default), `--git-mode tracked|local-only|team-github|none`, `--adopt` (adopt an existing project/fork mid-flight), `--code remote` (code lives only on a server), `--docs` may repeat (a file with spaces, or outside the project, goes in its own option), `--gitignore` (adds `docs/sdd-power/` to root `.gitignore` + sets `git_mode: local-only`), `--strict` (exit code 1 on errors — for CI).
 
 **Hooks (`setup --hooks`) — offer them to the user on the first `setup` if they aren't installed.** Without them, the digest and the commit check rest on discipline alone — and in projects without hooks the tracking drifted from the work fastest; `brief` keeps reminding while they're missing. They copy the scripts into the project's `.claude/sdd-power/` and register in `.claude/settings.json`: **SessionStart** — the `brief` digest lands in context by itself at the start of a session and after `/compact` (don't run it again); **PostToolUse on git commit** — if a commit isn't accompanied by a WORKLOG entry carrying its SHA, or entries since the previous commit are still marked "not committed", the hook returns the reason, and you add the entry or fill in the SHA. A housekeeping commit without an entry — put `[skip-sdd]` in the message.
 

@@ -143,15 +143,62 @@ def _extract_decisions_map(text: str) -> dict[str, dict]:
     return out
 
 
+def get_git_mode(root: Path) -> str:
+    cfg = root / "docs" / "sdd-power" / "config.yml"
+    explicit = ""
+    if cfg.is_file():
+        try:
+            m = re.search(r"^git_mode:\s*([a-z-]+)\s*$", cfg.read_text(encoding="utf-8", errors="replace"), re.M | re.I)
+            if m:
+                explicit = m.group(1).strip().lower()
+        except Exception:
+            pass
+    if explicit == "none":
+        return "none"
+    inside = (run_git(root, "rev-parse", "--is-inside-work-tree") or "").strip()
+    if inside != "true":
+        return "none"
+    if explicit in ("tracked", "local-only", "team-github"):
+        return explicit
+    # Auto-detect local-only when docs/sdd-power/PLAN.md is gitignored (and not tracked)
+    if run_git(root, "ls-files", "--error-unmatch", "docs/sdd-power/PLAN.md") is None:
+        if run_git(root, "check-ignore", "-q", "docs/sdd-power/PLAN.md") is not None or run_git(root, "check-ignore", "-q", "docs/sdd-power") is not None:
+            return "local-only"
+    return "tracked"
+
+
+def rel_root_in_git(root: Path) -> tuple[Path | None, str]:
+    top = run_git(root, "rev-parse", "--show-toplevel")
+    if not top:
+        return None, ""
+    gtop = Path(top.strip()).resolve()
+    r_res = root.resolve()
+    if gtop == r_res:
+        return gtop, ""
+    try:
+        return gtop, r_res.relative_to(gtop).as_posix()
+    except Exception:
+        return gtop, ""
+
+
 def capture_snapshot(root: Path) -> dict:
     sdd = root / "docs" / "sdd-power"
     wl_path = sdd / "WORKLOG.md"
     dec_path = sdd / "DECISIONS.md"
     plan_path = sdd / "PLAN.md"
-    head = (run_git(root, "rev-parse", "HEAD") or "").strip()
+    gmode = get_git_mode(root)
+    head = ""
+    scoped_head = ""
+    if gmode != "none":
+        head = (run_git(root, "rev-parse", "HEAD") or "").strip()
+        gtop, rel_root = rel_root_in_git(root)
+        if head and gtop and rel_root:
+            scoped_head = (run_git(gtop, "log", "-1", "--format=%H", "--", rel_root) or "").strip()
     return {
         "root": str(root.resolve()),
+        "git_mode": gmode,
         "head": head,
+        "scoped_head": scoped_head,
         "worklog_sha": file_sha256(wl_path),
         "worklog_headers": _extract_worklog_headers(_read_text(wl_path)),
         "decisions_sha": file_sha256(dec_path),
@@ -200,17 +247,35 @@ def diff_snapshots(prev: dict, curr: dict, root: Path) -> list[str]:
 
     old_head = prev.get("head", "")
     new_head = curr.get("head", "")
-    if old_head and new_head and old_head != new_head:
-        log_out = run_git(root, "log", "--oneline", "-n", "10", f"{old_head}..{new_head}")
-        if log_out and log_out.strip():
-            commits = [c.strip() for c in log_out.splitlines() if c.strip()]
-            lines.append(f"Новые коммиты ({old_head[:7]}..{new_head[:7]}, {len(commits)}):")
-            for c in commits[:8]:
-                lines.append(f"  - {c}")
-            if len(commits) > 8:
-                lines.append(f"  …и ещё {len(commits) - 8}")
+    gmode = curr.get("git_mode") or get_git_mode(root)
+    if gmode != "none" and old_head and new_head and old_head != new_head:
+        gtop, rel_root = rel_root_in_git(root)
+        if gtop and rel_root:
+            # Nested subproject: only report commits touching rel_root (avoid false drift from parent app commits)
+            log_out = run_git(gtop, "log", "--oneline", "-n", "10", f"{old_head}..{new_head}", "--", rel_root)
+            if log_out and log_out.strip():
+                commits = [c.strip() for c in log_out.splitlines() if c.strip()]
+                lines.append(f"Новые коммиты в `{rel_root}/` ({old_head[:7]}..{new_head[:7]}, {len(commits)}):")
+                for c in commits[:8]:
+                    lines.append(f"  - {c}")
+                if len(commits) > 8:
+                    lines.append(f"  …и ещё {len(commits) - 8}")
+            elif prev.get("scoped_head") and curr.get("scoped_head") and prev.get("scoped_head") != curr.get("scoped_head"):
+                lines.append(
+                    f"Ветка/HEAD подпроекта `{rel_root}/` сдвинулись: "
+                    f"`{prev['scoped_head'][:7]}` → `{curr['scoped_head'][:7]}` (возможен rebase/switch)."
+                )
         else:
-            lines.append(f"Ветка/HEAD сдвинулись: `{old_head[:7]}` → `{new_head[:7]}` (возможен rebase/switch).")
+            log_out = run_git(root, "log", "--oneline", "-n", "10", f"{old_head}..{new_head}")
+            if log_out and log_out.strip():
+                commits = [c.strip() for c in log_out.splitlines() if c.strip()]
+                lines.append(f"Новые коммиты ({old_head[:7]}..{new_head[:7]}, {len(commits)}):")
+                for c in commits[:8]:
+                    lines.append(f"  - {c}")
+                if len(commits) > 8:
+                    lines.append(f"  …и ещё {len(commits) - 8}")
+            else:
+                lines.append(f"Ветка/HEAD сдвинулись: `{old_head[:7]}` → `{new_head[:7]}` (возможен rebase/switch).")
 
     old_dec = prev.get("decisions_map") or {}
     new_dec = curr.get("decisions_map") or {}

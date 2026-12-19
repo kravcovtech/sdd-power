@@ -1,7 +1,7 @@
 # next.awk — где остановились и что следующее. Вход: PLAN.md TIMELINE.md WORKLOG.md (под LC_ALL=C).
 # Запуск: awk -f common.awk -f next.awk (общие функции — в common.awk).
 
-function num(s,   t) { t = s; sub(/^- \[.\][[:space:]]*/, "", t); gsub(/\*\*/, "", t); return match(t, /^[0-9]+(\.[0-9]+)+/) ? substr(t, RSTART, RLENGTH) : "?" }
+function num(s,   t) { t = s; sub(/^- \[.\][[:space:]]*/, "", t); gsub(/\*\*/, "", t); return match(t, /^[0-9]+[A-Za-z]?(\.[0-9]+[A-Za-z]?)+/) ? substr(t, RSTART, RLENGTH) : "?" }
 
 FNR == 1 { F = base(FILENAME) }
 
@@ -21,10 +21,10 @@ F == "PLAN.md" {
 }
 
 F == "TIMELINE.md" {
-  if ($0 ~ /^\|[[:space:]]*[0-9]+([.-][0-9]+)*\./) {
+  if ($0 ~ /^\|[[:space:]]*[0-9]+([.-][0-9]+)*[A-Za-z]?\./) {
     split($0, c, "|")
     idc = c[2]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", idc)
-    match(idc, /^[0-9]+([.-][0-9]+)*\./); id = substr(idc, 1, RLENGTH - 1)
+    match(idc, /^[0-9]+([.-][0-9]+)*[A-Za-z]?\./); id = substr(idc, 1, RLENGTH - 1)
     stt = c[3]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", stt)
     tl[id] = stt
   }

@@ -78,8 +78,8 @@ TRACK_FILES="PLAN.md WORKLOG.md TIMELINE.md LESSONS.md"
 ANCHOR_OPEN="<!-- sdd-power -->"
 ANCHOR_CLOSE="<!-- /sdd-power -->"
 HOOK_CAP=9500
-# номер этапа из заголовка «## Этап 0.7. Имя» → «0.7»; общий для всех awk-фрагментов
-SID_FN='function sid(s,   t, p) { p = (index(s, "## Этап ") == 1) ? "## Этап " : ((index(s, "## Stage ") == 1) ? "## Stage " : ""); if (p == "") return ""; t = substr(s, length(p) + 1); if (!match(t, /^[0-9]+(\.[0-9]+)*\./)) return ""; return substr(t, 1, RLENGTH - 1) } '
+# номер этапа из заголовка «## Этап 0.7. Имя» / «## Этап 4B. Имя» → «0.7» / «4B»; общий для всех awk-фрагментов
+SID_FN='function sid(s,   t, p) { p = (index(s, "## Этап ") == 1) ? "## Этап " : ((index(s, "## Stage ") == 1) ? "## Stage " : ""); if (p == "") return ""; t = substr(s, length(p) + 1); if (!match(t, /^[0-9]+([.-][0-9]+)*[A-Za-z]?\./)) return ""; return substr(t, 1, RLENGTH - 1) } '
    # SessionStart: вывод длиннее 10 000 символов Claude видит только превью
 
 die()    { printf '%s\n' "$*" >&2; exit 2; }
@@ -202,26 +202,36 @@ uncommitted_check() {
     END { if (n) printf "ПРЕДУПРЕЖДЕНИЕ: записей WORKLOG с «не коммитилось», после которых был коммит (последний — %s): %d — %s%s. Впиши SHA коммита, куда ушла работа (git log --since=<дата записи>); это единственная разрешённая правка старой записи. Работа правда вне git — поясни: «не коммитилось: <почему>».\n", ENVIRON["LAST"], n, l, (n > 3 ? "; …" : "") }'
 }
 
-# закладка коммитов: хук на коммит видит только коммиты из сессий Claude — сделанное руками, в IDE
-# или другой сессией иначе не видно никому. Закладка двигается только через учтённые коммиты
-# (SHA в WORKLOG, коммит включает WORKLOG.md или только docs/sdd-power, [skip-sdd]): неучтённый
-# показывается в каждой сводке, пока его не впишут, а не один раз
-SEEN="$SDD/.seen-commit"
+# закладка коммитов: хранится в <git-dir>/sdd-power/seen-commit (read-only в рабочем дереве!),
+# с мягкой миграцией из устаревшего docs/sdd-power/.seen-commit.
+LEGACY_SEEN="$SDD/.seen-commit"
+seen_file() {
+  local gd
+  gd=$(git -C "$ROOT" rev-parse --git-dir 2>/dev/null) || return 1
+  command -v cygpath >/dev/null 2>&1 && gd=$(cygpath -u "$gd")
+  case "$gd" in /*) ;; *) gd="$ROOT/$gd" ;; esac
+  printf '%s/sdd-power/seen-commit' "$gd"
+}
 seen_set() {
-  printf '%s\n' "$1" > "$SEEN"
-  [ -f "$SDD/.gitignore" ] && grep -qx '.seen-commit' "$SDD/.gitignore" || printf '.seen-commit\n' >> "$SDD/.gitignore"
+  local sf
+  sf=$(seen_file) || return 0
+  mkdir -p "$(dirname "$sf")"
+  printf '%s\n' "$1" > "$sf"
 }
 commits_report() {
   is_git || return 0
-  local head seen skips shas res last n
+  local head seen sf skips shas res last n
   head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null) || return 0   # коммитов ещё нет
-  seen=$(cat "$SEEN" 2>/dev/null)
+  sf=$(seen_file) || return 0
+  if [ -f "$sf" ]; then seen=$(cat "$sf" 2>/dev/null)
+  elif [ -f "$LEGACY_SEEN" ]; then seen=$(cat "$LEGACY_SEEN" 2>/dev/null)
+  else seen=""; fi
   if [ -z "$seen" ]; then
     seen_set "$head"
     echo "Закладка коммитов: поставлена на ${head:0:7} — следующие коммиты без записи WORKLOG сводка покажет"; return 0
   fi
   [ "$seen" = "$head" ] && return 0
-  if ! git -C "$ROOT" cat-file -e "$seen^{commit}" 2>/dev/null; then
+  if ! git -C "$ROOT" cat-file -e "$seen^{commit}" 2>/dev/null || ! git -C "$ROOT" merge-base --is-ancestor "$seen" HEAD 2>/dev/null; then
     seen_set "$head"
     echo "Закладка коммитов ${seen:0:7} не найдена в истории (rebase, смена ветки) — переставлена на ${head:0:7}. Коммиты между ними сводка не проверила: сверь код с WORKLOG вручную."
     return 0
@@ -635,7 +645,7 @@ cmd_stage() {
   local out="$STAGES/$id-$slug.md"
   [ -f "$out" ] && refuse "Уже существует: $(rel "$out") — заполняй его, а не пересоздавай."
   local title
-  title=$(ID="$id" awkc "$SID_FN"'sid($0) == ENVIRON["ID"] { s = $0; sub(/^## (Этап|Stage) [0-9.]+\.[[:space:]]*/, "", s); sub(/[[:space:]]*(—|–|-)[[:space:]]*(закрыт|closed).*$/, "", s); print s; exit }' "$PLAN" 2>/dev/null)
+  title=$(ID="$id" awkc "$SID_FN"'sid($0) == ENVIRON["ID"] { s = $0; sub(/^## (Этап|Stage) [0-9]+([.-][0-9]+)*[A-Za-z]?\.[[:space:]]*/, "", s); sub(/[[:space:]]*(—|–|-)[[:space:]]*(закрыт|closed).*$/, "", s); print s; exit }' "$PLAN" 2>/dev/null)
   local tagline; tagline=$(t '**Тег:** `stage/<ID>` · **Коммиты:** `<sha>..<sha>`' '**Tag:** `stage/<ID>` · **Commits:** `<sha>..<sha>`')
   local tagrepl=$tagline
   is_git || tagrepl=$(t '**Тег:** нет (проект без git) · **Связь с кодом:** <бэкапы, отчёты задач>' '**Tag:** none (project without git) · **Link to the code:** <backups, task reports>')

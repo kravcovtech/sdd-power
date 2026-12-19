@@ -1,5 +1,39 @@
 # sdd-power — журнал версий
 
+## v5.2 — 4 режима `git_mode`, read-only `brief`, честный двухшаговый `close`/`tag`, PowerShell `$`-безопасность, `lesson`/`pattern`/`doctor` и скоупинг подпроектов
+
+Обновление по итогам масштабного аудита 22 инстансов `docs/sdd-power` и 751 реальной сессии. Ноль ломающих изменений: новые режимы и защиты автоопределяются из существующих `config.yml`, `.git` и `.gitignore`.
+
+### Что появилось
+
+- **Явная модель `git_mode` в `config.yml` (4 взаимоисключающих режима с автоопределением):**
+  - `tracked` (дефолт) — трекинг в Git, атомарный коммит с кодом, теги `stage/<ID>` после коммита закрытия.
+  - `local-only` — трекинг вне Git через `<git-common-dir>/info/exclude` (0 следов в `.gitignore` и PR; также автоопределяется для существующих проектов с `docs/sdd-power/` в `.gitignore`), `commit_guard` и `commits_report` принимают свежую запись `WORKLOG` без требования `WORKLOG.md` в коммите, теги `stage/*` отключены.
+  - `team-github` — трекинг в ветках/PR без тегов `stage/*`, per-branch закладка и усиленный `worktree_report` с детектом merge-конфликтов по `WORKLOG`/`DECISIONS`/`TIMELINE`.
+  - `none` — проект без Git (или явный `git_mode: none`); дефолт `Коммит: не коммитилось: проект без git`, хуки не падают на unborn/no-git репо.
+- **Строго read-only `brief` и worktree-безопасная per-branch закладка:** закладка перенесена из рабочего дерева (`docs/sdd-power/.seen-commit`) в `<git-dir>/sdd-power/seen-<scope>-<branch>.txt` (изолирована по worktree, подпроектам и веткам; мягкая миграция со старого файла без шума; `git merge-base --is-ancestor` ловит `reset`/`rebase`/`amend`). `brief --hook` и `SessionStart` больше никогда не пачкают `git status`.
+- **Честный двухфазный `close` + новая команда `sdd.py tag <ID>` + `close --commit`:**
+  - `close` отказывает с `exit 2` (создавая шаблон или перечисляя незаполненные заглушки `<...>`), пока саммари не заполнено (можно обойти `--force`).
+  - `close` без `--commit` больше НЕ вешает тег `stage/<ID>` на старый `HEAD` до коммита закрытия; `validate` вместо ложного предупреждения подсказывает закоммитить и выполнить `sdd.py tag <ID>`.
+  - `sdd.py tag <ID>` проверяет, что `stages/<ID>-*.md` уже закоммичен в `HEAD` без грязных правок, и ставит тег на актуальный коммит.
+  - `sdd.py close <ID> <slug> --commit` проверяет отсутствие посторонних staged-файлов вне `docs/sdd-power/`, коммитит закрытие и тегает новый `HEAD`.
+- **Защита CLI, PowerShell `$`-безопасность и новые write-хелперы:**
+  - Новые команды **`sdd.py lesson`** (`--rule`, `--reason`, `--section`) и **`sdd.py pattern`** (`--signal`, `--solution`, `--sample`, `--verified`, `--section`) с проверкой бюджета, парности бэктиков и существования образца.
+  - **`--json-stdin` и `--from-file <path>`** для `log`, `decide`, `lesson`, `pattern`, `promote` — передача текста с `$5`, `$var` и кавычками без shell-интерполяции PowerShell.
+  - Алиасы флагов (`--checks`/`--checked`/`--check`/`--summary`/`--what`/`--closed`/`--task`), умная развязка прозы в `--done` (автоматически трактуется как `--done-text` с подсказкой), авторазворот диапазонов задач (`--tasks "51.1-51.5"`), валидация и нормализация `--commit` (`none`/`no`/`skip`/`uncommitted` → `не коммитилось`, отказ `exit 2` на невалидном мусоре).
+- **Буквенно-цифровые ID этапов и задач (`4B`, `1A`, `3B.2`)** в `sdd.py` и POSIX-фолбэке (`common.awk`, `validate.awk`, `next.awk`, `sdd.sh`), а также честный `exit 2` при отказах `archive-tasks` и `close`.
+- **Снижение warning-шума и `sdd.py doctor [--fix]`:**
+  - Флаг `--ops` в `sdd.py log` и white-list тегов `[ops]`, `[audit]`, `[content]`, `[hotfix]`, `[support]` (операционка больше не шумит как «работа вне плана»).
+  - Проверка `lines > 22` в `WORKLOG.md` перенесена за барьер `strict_since`.
+  - Отсутствие `DECISIONS.md` убрано из шума `brief --hook` (оставлено подсказкой в `validate`).
+  - В `infra_report` добавлен мягкий детект лишней вендорной копии `.claude/sdd-power/scripts/` при наличии глобального скилла/плагина.
+  - Новая команда **`sdd.py doctor [--fix]`** чинит инверсии дат `WORKLOG.md` (с бэкапом), рассинхрон шапок `PLAN`/`TIMELINE`/снимка, создаёт `DECISIONS.md`, переносит legacy `.seen-commit` и чистит `.bak/`.
+- **Вход в середину проекта (`setup --adopt`) и скоупинг вложенных подпроектов:**
+  - `setup --adopt` (и автодетект живого кода ≥5 коммитов или ≥10 файлов) печатает сводку для «Этапа 0. Исходное состояние» (коммиты, директории кода, артефакты форка, remote и рекомендуемый `git_mode`).
+  - `commits_report`, `worktree_report`, `commit_guard.py`, `commit-guard.sh` и `_sdd_state.py` / `pre_invocation.py` скоупят проверки по `<rel_root>` — коммиты родительского приложения больше не триггерят ложный дрейф и блокировки во вложенном подпроекте (`seo/docs/sdd-power/`).
+
+---
+
 ## v5.1 — хронологический реестр решений `DECISIONS.md`, межсессионная синхронизация (`PreInvocation` + `/compact`) и исправление багов `sdd.py`
 
 Обновление по итогам разбора реальных инцидентов потери очерёдности решений между параллельными сессиями (`esimlisting.com`, `paymentim`), выпадения контекста после `/compact` и ошибок CLI/сводки.

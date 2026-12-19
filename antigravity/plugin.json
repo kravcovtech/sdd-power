@@ -1,7 +1,7 @@
 {
   "name": "sdd-power",
   "displayName": "SDD Power",
-  "version": "5.1.0",
+  "version": "5.2.0",
   "description": "Дисциплина разработки по документации с персистентным трекингом (PLAN, DECISIONS, WORKLOG, TIMELINE, LESSONS, PATTERNS, stages/), быстрым Python-ядром sdd.py, хронологическим реестром закреплённых решений, автосводкой, межсессионной синхронизацией (PreInvocation + /compact) и контролем коммитов.",
   "suggestedPrompts": [
     "Инициализируй sdd-power в этом проекте по документации",

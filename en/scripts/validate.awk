@@ -28,7 +28,7 @@ F == "PLAN.md" {
     ns++; sorder[ns] = id; inplan[id] = 1; cur = id; lastt = 0
     if ($0 ~ /(—|–|-)[[:space:]]*(закрыт|closed)/) hclosed[id] = 1
     k = tickets($0, tk); for (j = 1; j <= k; j++) if (!(tk[j] in ptk)) ptk[tk[j]] = id
-    t = $0; sub(/^## (Этап|Stage) [0-9.]+\.[[:space:]]*/, "", t); sub(/[[:space:]]*(—|–|-)[[:space:]]*(закрыт|closed).*$/, "", t); stitle[id] = t
+    t = $0; sub(/^## (Этап|Stage) [0-9]+([.-][0-9]+)*[A-Za-z]?\.[[:space:]]*/, "", t); sub(/[[:space:]]*(—|–|-)[[:space:]]*(закрыт|closed).*$/, "", t); stitle[id] = t
     next
   }
   if (ns == 0 && $0 ~ /^(Последнее обновление|Last updated):/) { planupd = firstdate($0); next }
@@ -44,7 +44,7 @@ F == "PLAN.md" {
     t = $0; sub(/^- \[.\][[:space:]]*/, "", t); gsub(/\*\*/, "", t)
     nt++; tstage[nt] = cur; tstatus[nt] = substr($0, 4, 1); tline[nt] = FNR
     tnum[nt] = ""
-    if (match(t, /^[0-9]+(\.[0-9]+)+/)) { tnum[nt] = substr(t, RSTART, RLENGTH); sub(/^[0-9]+(\.[0-9]+)+[[:space:].):]*/, "", t) }
+    if (match(t, /^[0-9]+[A-Za-z]?(\.[0-9]+[A-Za-z]?)+/)) { tnum[nt] = substr(t, RSTART, RLENGTH); sub(/^[0-9]+[A-Za-z]?(\.[0-9]+[A-Za-z]?)+[[:space:].):]*/, "", t) }
     else if (match(t, /^[A-Z][A-Z0-9]*-[0-9]+/)) { tnum[nt] = substr(t, RSTART, RLENGTH); sub(/^[A-Z][A-Z0-9]*-[0-9]+[[:space:].):—–-]*/, "", t); if (!(tnum[nt] in ptk)) ptk[tnum[nt]] = cur }
     ttitle[nt] = t
     if (ph(t) || t ~ /^<[^>]*>/) { tph[nt] = 1; nph[cur]++ }
@@ -63,10 +63,10 @@ F == "PLAN.md" {
 
 # ------------------------------------------------------------ TIMELINE.md
 F == "TIMELINE.md" {
-  if ($0 ~ /^\|[[:space:]]*[0-9]+([.-][0-9]+)*\./) {
+  if ($0 ~ /^\|[[:space:]]*[0-9]+([.-][0-9]+)*[A-Za-z]?\./) {
     split($0, c, "|")
     idc = c[2]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", idc)
-    match(idc, /^[0-9]+([.-][0-9]+)*\./); id = substr(idc, 1, RLENGTH - 1)
+    match(idc, /^[0-9]+([.-][0-9]+)*[A-Za-z]?\./); id = substr(idc, 1, RLENGTH - 1)
     stt = c[3]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", stt)
     tl[id] = stt; tln++; tlorder[tln] = id
   }
@@ -94,8 +94,8 @@ F == "WORKLOG.md" {
   if (wn && line ~ /[^[:space:]]/ && line !~ /^---/) { wlines[wn]++; wbytes[wn] += length(line) + 1 }
   if (wn && line ~ /Коммит|Commit/) {
     wcommit[wn] = 1
-    if (sha(line) || line ~ /не коммит|без коммита|с кодом|этим коммитом|в этом коммите/ ||
-        line ~ /not committed|with the code|in this commit|no commit/) wsha[wn] = 1
+    if (sha(line) || line ~ /не коммит|без коммита|с кодом|этим коммитом|в этом коммите|локальн/ ||
+        line ~ /not committed|with the code|in this commit|no commit|local tracking/) wsha[wn] = 1
   }
   next
 }
@@ -215,12 +215,12 @@ END {
         # работа позже последней записи по плану и без связи с ним: ни номера задачи/этапа,
         # ни тикета или названия этапа. Старые записи с вольным заголовком внутри плана — не в счёт.
         if (wl[w] == "" && wts[w] > lastlinked && h !~ /синхрониз|трекинг|sdd-power|миграци|skip-sdd|служебн/ &&
-            h !~ /sync|tracking|migration|housekeeping/) {
+            h !~ /sync|tracking|migration|housekeeping/ && h !~ /\[(ops|audit|content|hotfix|support|OPS|AUDIT|CONTENT|HOTFIX|SUPPORT)\]/) {
           if (++nun <= 5) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 8) "» не связана ни с одним этапом PLAN.md (нет номера задачи, этапа или тикета из заголовка этапа) — работа вне плана: заведи этап с «Основание: запрос пользователя от <дата>» и укажи его номер или тикет в заголовке записи."
         }
       }
     }
-    if (wlines[w] > 22) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — " wlines[w] " строк при бюджете ~20."
+    if ((since == "" || wdate[w] >= since) && wlines[w] > 22) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — " wlines[w] " строк при бюджете ~20."
     if (since == "" || wdate[w] < since) continue
     if (wbytes[w] > 4608) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — " int(wbytes[w] / 1024 + 0.5) " КБ при бюджете ~4 КБ: в «Решения» только неочевидное из кода."
     if (ENVIRON["NOGIT"] != "1" && (!wcommit[w] || !wsha[w])) print "ПРЕДУПРЕЖДЕНИЕ: запись WORKLOG «" short(h, 7) "» — нет SHA в «Коммит» (или «записывается с кодом» / «не коммитилось»)."

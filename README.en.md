@@ -6,7 +6,7 @@ A Claude Code skill: discipline for long-running development against existing pr
 
 It's for work that doesn't fit in a single session: the agent comes back to the project a week later with an empty context and has to understand within a minute what's done, what's left, why a particular decision was made, and which rakes have already been stepped on here.
 
-**Version 4** is where experience started to accumulate: PATTERNS (verified solutions), a shared per-stack library, the `brief` digest instead of reading the files, and Claude Code hooks that make the rule "the tracking is updated together with the code" unskippable. **In 4.1** the English version caught up with v4 and gained the scripts, a [demo project with filled-in tracking](examples/demo-project-en) appeared, and so did a ready-made [tracking check for CI](examples/ci). What changed between versions and why — in [CHANGELOG.md](CHANGELOG.md).
+**Version 5.2** — fast zero-dependency Python engine `scripts/sdd.py` (+ POSIX fallback `sdd.sh`), chronological locked-decision ledger `DECISIONS.md`, cross-session sync (`PreInvocation` + `/compact`), 4 Git modes (`tracked`/`local-only`/`team-github`/`none`), strictly read-only `brief` with per-branch/worktree bookmarks, two-phase `close`/`tag`, write helpers (`log`/`decide`/`lesson`/`pattern`/`doctor`/`compact`), PowerShell `$`-safe `--json-stdin` input, and mid-project adoption (`setup --adopt`). See also the [demo project](examples/demo-project-en), [CI check](examples/ci), and [CHANGELOG.md](CHANGELOG.md).
 
 ## The three problems it solves
 
@@ -25,13 +25,14 @@ State lives in `docs/sdd-power/`. The roles of the files don't overlap — that'
 | File | Answers the question | Nature |
 |---|---|---|
 | `PLAN.md` | What is there to do? | Living document, rewritten |
+| `DECISIONS.md` | What was decided, when, and what must not be reverted? | Append-only chronological ledger (`locked`/`active`/`superseded`) |
 | `WORKLOG.md` | What was done, and why? | Append-only, newest on top |
 | `TIMELINE.md` | Where are we overall? | Table of stages |
 | `LESSONS.md` | Which mistakes don't we repeat? | Curated, ≤ 20 rules / 20 KB |
 | `PATTERNS.md` | Which solutions do we repeat? | Curated, ≤ 25 solutions / 10 KB |
 | `stages/<ID>-<name>.md` | What does a closed stage amount to? | Written once, at closing |
 
-By default the directory is **versioned together with the code**: the files survive a fresh clone, colleagues can see them, and they roll back with the branch. The price is noise in PR diffs; if clean diffs matter to you, `setup --gitignore` keeps the tracking out of git — but then everything the team needs must reach the code, the documentation or CLAUDE.md.
+By default the directory is **versioned together with the code** (`git_mode: tracked`): the files survive a fresh clone, colleagues can see them, and they roll back with the branch. Four `git_mode` values are supported: `tracked` (solo/local git), `local-only` (`setup --git-mode local-only` writes to `.git/info/exclude` with zero traces in `.gitignore` or PRs; or `setup --gitignore`), `team-github` (branch/PR workflow without `stage/*` tags and with merge-conflict checks), and `none` (projects without git).
 
 The decisions that separate this from "keep a TODO file":
 
@@ -64,17 +65,23 @@ The decisions that separate this from "keep a TODO file":
 One idempotent script does everything — it never overwrites existing files:
 
 ```bash
-SDD=~/.claude/skills/sdd-power/scripts
+SDD=~/.claude/skills/sdd-power/scripts/sdd.py
 
-bash "$SDD/sdd.sh" setup --name "Project" --docs "docs/spec.md" --hooks   # initialization: new project, old tracking, existing code
-bash "$SDD/sdd.sh" brief                      # session start: checks, stage, next task, lessons, solutions
-bash "$SDD/sdd.sh" validate                   # the full parse of the files' content
-bash "$SDD/sdd.sh" next                       # stage, DoD, next task, a draft WORKLOG entry
-bash "$SDD/sdd.sh" snapshot --docs "docs/spec.md"   # record a documentation snapshot
-bash "$SDD/sdd.sh" stage 2 auth               # a draft summary for a closed stage
-bash "$SDD/sdd.sh" archive-tasks 2            # move the stage task list from PLAN into the summary
-bash "$SDD/sdd.sh" promote --kind pattern --text "…"   # raise a solution into the shared stack library
-bash "$SDD/sdd.sh" library                    # show the stack library
+python -X utf8 "$SDD" setup --name "Project" --docs "docs/spec.md" --git-mode tracked --adopt   # initialize / adopt existing repo
+python -X utf8 "$SDD" brief                      # read-only digest: checks, DECISIONS, stage, next task, lessons, patterns
+python -X utf8 "$SDD" validate                   # full tracking validation
+python -X utf8 "$SDD" next                       # current stage (incl. 4B), DoD, next task, WORKLOG draft
+python -X utf8 "$SDD" log --title "1.1 Feature" --done-text "..." --tasks "1.1" --commit with-code   # atomic WORKLOG entry
+python -X utf8 "$SDD" decide --topic "API" --decision "..." --lock   # locked decision in DECISIONS.md
+python -X utf8 "$SDD" lesson --rule "..." --reason "..."             # add lesson to LESSONS.md
+python -X utf8 "$SDD" pattern --signal "..." --solution "..." --sample "a.py:10" --verified "pytest"
+python -X utf8 "$SDD" close 2 auth --commit      # two-phase stage close + commit docs/sdd-power/ + tag stage/2
+python -X utf8 "$SDD" tag 2                      # create stage/2 tag after manual close commit
+python -X utf8 "$SDD" doctor --fix               # auto-fix date inversions, stale headers, legacy .seen-commit
+python -X utf8 "$SDD" compact                    # rotate old WORKLOG entries and closed PLAN table rows
+python -X utf8 "$SDD" snapshot --docs "docs/spec.md"   # record a documentation snapshot
+python -X utf8 "$SDD" promote --kind pattern --stack _common --text "…"   # raise into shared library
+python -X utf8 "$SDD" library                    # show the stack library
 ```
 
 The project root comes from `git rev-parse --show-toplevel`, otherwise the current directory; set it explicitly with `--root DIR`. The `--strict` option returns exit code 1 on errors — for CI. The agent calls the script itself; you need it by hand only to pick up an old project once.

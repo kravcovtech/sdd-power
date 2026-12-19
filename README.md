@@ -6,7 +6,7 @@
 
 Он нужен там, где работа не укладывается в одну сессию: агент возвращается к проекту через неделю с пустым контекстом и должен за минуту понять, что сделано, что осталось, почему когда-то приняли именно это решение и на какие грабли здесь уже наступали.
 
-**Версия 4** — опыт начал копиться: появились PATTERNS (проверенные решения), общая библиотека стека, сводка `brief` вместо чтения файлов и хуки Claude Code, которые делают правило «трекинг обновляется вместе с кодом» непропускаемым. **В 4.1** английская версия догнала v4 и получила скрипты, появился [демо-проект с заполненным трекингом](examples/demo-project) и готовый [шаг проверки трекинга в CI](examples/ci). Что и почему менялось по версиям — в [CHANGELOG.md](CHANGELOG.md).
+**Версия 5.2** — быстрое zero-dependency Python-ядро `scripts/sdd.py` (+ POSIX-фолбэк `sdd.sh`), хронологический реестр закреплённых решений `DECISIONS.md`, межсессионная синхронизация (`PreInvocation` + `/compact`), 4 режима `git_mode` (`tracked`/`local-only`/`team-github`/`none`), строго read-only `brief` с per-branch/worktree закладкой, двухшаговое закрытие этапов `close`/`tag`, write-хелперы `log`/`decide`/`lesson`/`pattern`/`doctor`/`compact`, PowerShell `$`-безопасный ввод `--json-stdin` и вход в живые проекты (`setup --adopt`). См. также [демо-проект](examples/demo-project), [шаг проверки трекинга в CI](examples/ci) и [CHANGELOG.md](CHANGELOG.md).
 
 ## Три проблемы, которые он решает
 
@@ -25,13 +25,14 @@
 | Файл | Отвечает на вопрос | Природа |
 |---|---|---|
 | `PLAN.md` | Что предстоит сделать? | Живой документ, переписывается |
+| `DECISIONS.md` | Что и когда утверждено (и нельзя затирать)? | Append-only хронология (`locked`/`active`/`superseded`) |
 | `WORKLOG.md` | Что и почему было сделано? | Append-only, новые записи сверху |
 | `TIMELINE.md` | Где мы в целом? | Таблица этапов |
 | `LESSONS.md` | Какие ошибки не повторяем? | Курируемый, ≤ 20 правил / 20 КБ |
 | `PATTERNS.md` | Какие решения повторяем? | Курируемый, ≤ 25 решений / 10 КБ |
 | `stages/<ID>-<имя>.md` | Что представляет собой закрытый этап? | Пишется один раз при закрытии |
 
-По умолчанию директория **версионируется вместе с кодом**: файлы переживают свежий клон, видны коллегам и откатываются вместе с веткой. Плата — шум в диффах PR; кому важны чистые диффы, `setup --gitignore` выносит трекинг из git, но тогда всё важное команде обязано доезжать до кода, документации или CLAUDE.md.
+По умолчанию директория **версионируется вместе с кодом** (`git_mode: tracked`): файлы переживают свежий клон, видны коллегам и откатываются вместе с веткой. Поддерживаются 4 режима `git_mode`: `tracked` (соло/локальный git), `local-only` (`setup --git-mode local-only` — исключение через `.git/info/exclude`, 0 следов в `.gitignore` и PR; либо `setup --gitignore`), `team-github` (командные ветки/PR без тегов `stage/*` и с контролем merge-конфликтов) и `none` (проект без git).
 
 Решения, которые отличают это от «веди TODO-файл»:
 
@@ -64,17 +65,23 @@
 Всё делает один идемпотентный скрипт — существующие файлы он не перезаписывает:
 
 ```bash
-SDD=~/.claude/skills/sdd-power/scripts
+SDD=~/.claude/skills/sdd-power/scripts/sdd.py
 
-bash "$SDD/sdd.sh" setup --name "Проект" --docs "docs/ТЗ.md" --hooks   # инициализация: новый проект, старый трекинг, существующий код
-bash "$SDD/sdd.sh" brief                      # старт сессии: проверки, этап, следующая задача, уроки, решения
-bash "$SDD/sdd.sh" validate                   # полный разбор содержания файлов
-bash "$SDD/sdd.sh" next                       # этап, DoD, следующая задача, заготовка записи WORKLOG
-bash "$SDD/sdd.sh" snapshot --docs "docs/ТЗ.md"   # зафиксировать снимок документации
-bash "$SDD/sdd.sh" stage 2 auth               # заготовка саммари закрытого этапа
-bash "$SDD/sdd.sh" archive-tasks 2            # перенести состав этапа из PLAN в саммари
-bash "$SDD/sdd.sh" promote --kind pattern --text "…"   # поднять решение в общую библиотеку стека
-bash "$SDD/sdd.sh" library                    # показать библиотеку стека
+python -X utf8 "$SDD" setup --name "Проект" --docs "docs/ТЗ.md" --git-mode tracked --adopt   # инициализация / вход в живой проект
+python -X utf8 "$SDD" brief                      # read-only сводка: проверки, DECISIONS, этап, следующая задача, уроки, решения
+python -X utf8 "$SDD" validate                   # полный разбор содержания файлов
+python -X utf8 "$SDD" next                       # этап (включая 4B), DoD, следующая задача, заготовка записи WORKLOG
+python -X utf8 "$SDD" log --title "1.1 Фича" --done-text "..." --tasks "1.1" --commit with-code   # атомарная запись в WORKLOG
+python -X utf8 "$SDD" decide --topic "API" --decision "..." --lock   # закреплённое решение в DECISIONS.md
+python -X utf8 "$SDD" lesson --rule "..." --reason "..."             # добавить правило в LESSONS.md
+python -X utf8 "$SDD" pattern --signal "..." --solution "..." --sample "a.py:10" --verified "pytest"
+python -X utf8 "$SDD" close 2 auth --commit      # двухшаговое закрытие этапа + коммит docs/sdd-power/ + тег stage/2
+python -X utf8 "$SDD" tag 2                      # повесить тег stage/2 после ручного коммита закрытия
+python -X utf8 "$SDD" doctor --fix               # автопочинка инверсий дат, устаревших шапок, legacy .seen-commit
+python -X utf8 "$SDD" compact                    # ротация старых записей WORKLOG и закрытых строк таблиц PLAN
+python -X utf8 "$SDD" snapshot --docs "docs/ТЗ.md"   # зафиксировать снимок документации
+python -X utf8 "$SDD" promote --kind pattern --stack _common --text "…"   # поднять в общую библиотеку
+python -X utf8 "$SDD" library                    # показать библиотеку стека
 ```
 
 Корень проекта берётся из `git rev-parse --show-toplevel`, иначе — текущая директория; задать явно — `--root DIR`. Ключ `--strict` возвращает код 1 при ошибках — для CI. Скрипт вызывает сам агент; вручную он нужен разве что для разового подъёма старого проекта.
